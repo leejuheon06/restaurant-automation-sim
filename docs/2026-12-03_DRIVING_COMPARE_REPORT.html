@@ -1,0 +1,322 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FryBot(A)과 Pinky 회피 공유본(B) 비교 보고서</title><style>:root{--bg:#f6f7f8;--card:#fff;--fg:#1c2329;--mut:#5b6670;--line:#d8dee3;--ok:#1a7f45;--ng:#b3261e;--part:#8a6100;--a:#1f6feb;--b:#b5651d}
+@media (prefers-color-scheme:dark){:root{--bg:#12161a;--card:#1a2026;--fg:#e6eaee;--mut:#a3adb6;--line:#323b44;--ok:#62cf8f;--ng:#ff8a80;--part:#e3bd55;--a:#6aa8ff;--b:#f0a35e;color-scheme:dark}}
+body{background:var(--bg);color:var(--fg);font:15.5px/1.75 "Noto Sans KR",system-ui,sans-serif;margin:0}
+main{max-width:920px;margin:0 auto;padding:28px 18px 64px}
+h1{font-size:1.7rem;line-height:1.3;margin:0 0 6px}h2{font-size:1.25rem;margin:44px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+h3{font-size:1.05rem;margin:26px 0 8px}p,ul,ol{margin:8px 0}li{margin:3px 0}.mut{color:var(--mut);font-size:.9rem}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 18px;margin:12px 0}
+.key{border-left:5px solid var(--a)}.warn{border-left:5px solid var(--ng)}.note{border-left:5px solid var(--part)}
+.tw{overflow-x:auto;margin:10px 0}table{border-collapse:collapse;width:100%;background:var(--card);font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}th{background:color-mix(in srgb,var(--line) 45%,transparent)}
+code{font-family:"D2Coding",ui-monospace,monospace;font-size:.86em;background:color-mix(in srgb,var(--line) 50%,transparent);padding:1px 4px;border-radius:4px}
+pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 14px;overflow-x:auto;font-size:.82rem;line-height:1.5}
+.A{color:var(--a);font-weight:700}.B{color:var(--b);font-weight:700}.ok{color:var(--ok);font-weight:700}.ng{color:var(--ng);font-weight:700}.part{color:var(--part);font-weight:700}
+nav ol{columns:2;font-size:.92rem}figure{margin:14px 0}figcaption{font-size:.86rem;color:var(--mut)}
+.tag{display:inline-block;font-size:.78rem;padding:0 7px;border-radius:10px;border:1px solid var(--line);margin-right:4px}
+@media print{nav{display:none}pre{font-size:.7rem}}</style></head><body><main>
+<h1>FryBot(A)과 Pinky 회피 공유본(B): 구조·기능 비교와 A+B 결과 예측</h1>
+<p class="mut">작성 2026-12-03 · 대상 A: <code>~/frybot_ws/src/frybot</code> (jazzy-port 브랜치 작업 트리, 커밋하지 않은 12-01 변경 포함) · 대상 B: <code>~/Downloads/주행비교/pinky_share_2026-12-01.tar.gz</code> (<code>pinky_reverse/</code>), 참고로 11-24 공유본과 영상 <code>회피동작실험.mov</code>(2분 32초)<br>
+이 보고서는 코드와 문서를 읽고 쓴 것입니다. B는 실행하지 않았습니다. A는 오프라인 모의(<code>fleet_bench</code>)만 실행했습니다. "예측"이라고 적은 것은 확인하지 않은 판단입니다.</p>
+
+<div class="box key"><b>한 줄 결론</b><br>
+A는 <b>관제 PC가 모든 로봇의 경로와 통과 순서를 정하는 중앙 집중형</b>이고, B는 <b>로봇 한 대(내 Pinky)가 다른 로봇(우선 Pinky)의 위치를 받아 스스로 판단해 비키는 분산형</b>입니다. 두 패키지는 같은 매장 지도(test_map_v06)와 같은 통로를 쓰지만, 좌표 원점·조리대 위치 해석·통신 구조·속도가 서로 다릅니다.
+그래서 <b>둘을 그대로 같이 돌리면(A+B 공존) 서로를 모르는 두 제어가 32 cm 통로에서 맞물려 정체·보류가 늘어날 것으로 예측</b>합니다. 권장하는 조합은 <b>A의 중앙 관제를 그대로 두고, B가 실물에서 얻은 안전 장치 몇 가지만 A에 옮기는 것</b>입니다(7장).</div>
+
+<nav class="box"><b>목차</b><ol>
+<li><a href="#s1">비교 범위와 방법</a></li><li><a href="#s2">A: FryBot 구조·구성·기능</a></li><li><a href="#s3">B: Pinky 회피 공유본 구조·구성·기능</a></li>
+<li><a href="#s4">같은 지도 위의 두 좌표계</a></li><li><a href="#s5">항목별 차이</a></li><li><a href="#s6">A+B 결과 예측(4가지 조합)</a></li>
+<li><a href="#s7">권장안과 단계</a></li><li><a href="#s8">확인 필요 목록</a></li><li><a href="#s9">부록: 상수·설정 대조</a></li></ol></nav>
+
+<h2 id="s1">1. 비교 범위와 방법</h2>
+<div class="tw"><table><tr><th></th><th class="A">A: FryBot</th><th class="B">B: pinky_reverse (12-01)</th></tr>
+<tr><td>정체</td><td>다중 로봇 스마트 레스토랑 전체(관제·웹·로봇·조리 팔·시뮬·AI). ROS 2 패키지 9개</td><td>"내 Pinky가 좁은 통로에서 우선 Pinky를 만났을 때 우회하고, 비키고, 이어서 가는" 주행 실험 묶음. ROS 패키지가 아닌 파이썬 스크립트·설정 모음</td></tr>
+<tr><td>규모(파이썬, 시험 제외)</td><td>약 24,300줄 / 94개 파일 (control 9,845 · mobile 5,402 · arm 4,118 · bringup 2,615 · sim 923 · ai 871 · web 509)</td><td>약 11,700줄 / 13개 파일. 그중 콘솔 두 벌이 9,364줄(실물 4,841 + Gazebo 4,523), 우선 Pinky 두 벌 870줄, 마커 주차 806줄</td></tr>
+<tr><td>읽은 방법</td><td>README·체크리스트(이미 숙지) + 관련 코드 직접 확인(<code>fleet_core.py</code> 상수·양보 함수, <code>mobile_controller.main</code>, <code>nav2_store.yaml</code>, <code>test_map_v06b/roadmap.json</code>)</td><td>모든 파일 목록, README, 변경 비교 HTML, 콘솔의 머리말·상수 전체·함수 목록(262개)·핵심 루프(<code>watch_priority</code>, <code>_yield_how</code>, <code>detour_plan</code>), 우선 Pinky 전체 구조, Nav2 설정 전체, 영상 프레임 7장</td></tr>
+<tr><td>실행</td><td><code>fleet_bench --scenario moves --map-id test_map_v06b</code> 2대·3대(6장)</td><td>실행하지 않음(내려받은 파일이고 제조사 Pinky 패키지가 필요)</td></tr></table></div>
+<p class="mut">B의 콘솔은 4,841줄 전체를 한 줄씩 읽지 않았습니다. 상수와 판단 구조는 모두 읽었고, 개별 동작 함수(벽붙기 경로 계산, 중앙 틈 후진 등)는 이름·주석·핵심 조건까지만 읽었습니다.</p>
+
+<h2 id="s2">2. A: FryBot 구조·구성·기능</h2>
+<h3>2.1 계층</h3>
+<pre>화면(브라우저) ─HTTP 8080─ web_service ─srv─ central_control(식당 상태·DB·실행 로그)
+                                              │ /fms/submit_task, /fms/command
+                                              ▼
+                                       task_manager (FleetCore: 배정 + SIPP 경로 + 통행 허가 + 조리 셀)
+              /pinkyN/navigate_route(액션) │  /fms/traffic_grant, /fms/heartbeat(5 Hz)  ▲ /fleet/robot_status(10 Hz)
+                                              ▼                                            │
+Pinky ×N : mobile_controller ─ Nav2(구간마다 NavigateToPose, docking_server) ─ pinky_driver(cmd_vel 0.3 s 감시)
+조리 팔  : master_controller ─ cook_arm ×2 / 서빙 팔: serving_arm_driver</pre>
+<h3>2.2 주행에 관한 핵심 기능</h3>
+<ul>
+<li><b>로드맵 + 시간 계획:</b> 실측 지도마다 <code>roadmap.json</code>(노드·통로). v06b는 노드 17·통로 18. 배정 <code>min_cost_eta_rh</code>, 경로 <code>sipp</code>(우선순위 SIPP)로 시간까지 예약. 두 노드 중심 거리 15.5 cm(<code>SAFE_DIST</code>) 미만은 동시 점유 금지.</li>
+<li><b>허가받은 구간까지만 주행:</b> 로봇은 <code>TrafficGrant</code>의 <code>granted_index</code>까지만 가고, 관제 생존 신호가 1초 끊기면 섬(<code>WAIT_FMS</code>).</li>
+<li><b>양보는 관제가 결정:</b> <code>_retreat</code>·<code>_make_way</code>·<code>_clear_exit</code>·<code>_resolve_stall</code>, 우선순위 뒤집기(<code>FLIP_HOLD</code> 8 s), 서 있는 로봇의 보고 위치 12 cm 점유(<code>pos_block_dist</code>), 20 s 계획 실패 시 <code>SUSPENDED(PLAN_FAIL)</code>.</li>
+<li><b>임무 우선순위:</b> <code>PRIORITY = {GUIDE: 3, SERVE: 3, COLLECT: 1}</code>. 배정기와 정체 판단이 씀. "우선 로봇"이라는 별도 종류는 없고 임무 우선순위로 다룸.</li>
+<li><b>로봇 쪽 안전:</b> 도킹·막다른 곳 출발에서 앞 라이다 10 cm 정지, 후진 도킹은 뒤 라이다, Nav2 실패 직전 5 cm 물러남(<code>BACKOFF</code>), 무진행 20 s 감시, TF 1 s 끊김 시 정지, <code>pinky_driver</code>의 <code>cmd_vel</code> 0.3 s 감시.</li>
+<li><b>위치 추정:</b> AMCL(<code>sigma_hit 0.05</code>) + 1 cm 지도(v06b) + 기동 때 스캔 매칭(<code>auto_localize</code>) + 천장 카메라 판정 + 서 있을 때 8 s 마다 점수 감시·보정.</li>
+<li><b>규모 확장:</b> 로봇 이름 <code>pinky1..N</code>, 한 도메인(73) 안에서 네임스페이스로 구분, DDS 탐색은 <code>peers</code>(로봇↔관제 PC만).</li></ul>
+<h3>2.3 검증 상태(문서 기준)</h3>
+<ul><li>12-01 실기기 3대 매장 흐름(안내→볶음밥 조리→서빙→회수) 통과: <code>runs/20261201_02_real_store_flow_3robots</code>.</li>
+<li>v06b 경량 시뮬 demo 완료 10·중단 0(12-01 리뷰). 열려 있는 항목: R1-5(<code>mobile_controller</code> 종료 때 0 속도를 보내지 않음, 이번에 <code>main()</code>에서 다시 확인), R5-12·R5-13, T-40 등.</li></ul>
+
+<h2 id="s3">3. B: Pinky 회피 공유본 구조·구성·기능</h2>
+<h3>3.1 폴더</h3>
+<div class="tw"><table><tr><th>폴더/파일</th><th>내용</th></tr>
+<tr><td><code>real_wall/nav_console_real_v73.py</code> (4,841)</td><td>실물용 "말로 움직이는 콘솔" + 자동 양보·우회 두뇌. Gazebo v73a를 복사해 실물 상수로 바꾼 파생본(<code>[실물이식]</code> 표시 68곳, 주석 제외 차이 약 800줄)</td></tr>
+<tr><td><code>real_wall/priority_pinky_real_v73.py</code> (523)</td><td>우선 Pinky: Nav2 없이 AMCL 자세로 통로 가운데 선(y ±0.2215)을 Pure Pursuit로 x 0.30↔1.52 왕복, 0.10 m/s. 라이다 앞 38 cm·좌우 7.5 cm에 물체가 있으면 서서 기다림(피하지 않음)</td></tr>
+<tr><td><code>real_wall/nav_bt.xml</code></td><td>Nav2 행동 트리: 기본 복구 동작(돌기·기다리기·후진)을 뺌. 1 Hz 재계획, 실패하면 costmap 한 번 비우고 다시 시도</td></tr>
+<tr><td><code>real_wall/test_map_v06_code.yaml</code>·<code>.pgm</code></td><td>test_map_v06 원본 pgm(sha256 동일)에 원점만 (+0.10, −0.19) 옮긴 지도. 왼쪽 벽 안쪽 면 x 0, 긴 벽 사이 가운데 y 0</td></tr>
+<tr><td><code>real_wall/waypoints_real_v06.yaml</code></td><td>지점 10개(대기·튀김·볶음밥·안내·2인·4인 등)</td></tr>
+<tr><td><code>nav2_params_real.yaml</code> (306)</td><td>실물 Nav2 설정(제조사 기본값에서 <code>[실물]</code>·<code>[조정]</code> 표시만 바꿈)</td></tr>
+<tr><td><code>sim/aruco_dock.py</code> (806)</td><td>마커 주차: 카메라로 마커 방향, 라이다로 벽 각도·거리를 재어 판 앞 3 cm에 섬. <code>/dock/cmd</code>·<code>/dock/state</code></td></tr>
+<tr><td><code>sim_wall/</code></td><td>Gazebo 판: 월드 3종(옛 매장·핀·실측 매장), 런치 3종, 콘솔·우선 Pinky·마커 대역, Nav2 설정, 진입 금지 마스크(keepout), 로그 지표 <code>log_metrics.py</code></td></tr></table></div>
+
+<h3>3.2 실행 구조(실물)</h3>
+<pre>도메인 73 : 내 Pinky (pinky_bringup + Nav2 + AMCL, 네임스페이스 없음)  ←  PC: nav_console_real_v73.py
+도메인 74 : 우선 Pinky 1 (위 통로)  ── PC의 priority_pinky_real_v73.py가 /cmd_vel 직접 발행
+도메인 75 : 우선 Pinky 2 (아래 통로) ── 〃 (--id 2)
+            우선 Pinky 프로그램은 한 프로세스에서 두 도메인을 엶: 제어는 74/75, 위치 알림은 73(--to)
+            → 도메인 73에 /priority_pinky/pose, /priority_pinky_2/pose (10 Hz, map 기준)</pre>
+<p>로봇마다 도메인을 나눈 것은 토픽 이름(<code>/cmd_vel</code>, <code>/scan</code>, <code>/tf</code>)이 같기 때문입니다. 내 Pinky 쪽은 우선 Pinky 두 대의 위치 토픽 두 개만 읽습니다(세 번째 우선 Pinky는 받을 자리가 없음).</p>
+
+<h3>3.3 콘솔의 기능</h3>
+<ul>
+<li><b>말 명령:</b> "A로 가줘", "여기 A 저장", "목록", "멈춰", "종료", 임무(A 입장 → 안내 → 2/4인 테이블 → B 복귀), 경로(지점을 이어 저장한 길), 주차·출차, 양보·우회 켜기/끄기.</li>
+<li><b>막힘 풀기:</b> 3 s 동안 3 cm 못 가거나 제자리 회전만 6 s, 또는 Nav2 실패 → costmap에서 가장 빈 방향으로 돌고 최대 20 cm 이동 후 재전송, 3회까지.</li>
+<li><b>자동 양보(0.2 s 주기 <code>watch_priority</code>):</b> 우선 Pinky와 같은 통로에서 마주칠 것 같으면(내 위치나 앞으로 0.6 m 갈 길이 통로 선 위이고 우선 Pinky 앞 70 cm 안, 움직이는 경우 1.2 m부터) 이동을 멈추고 비킨 뒤, 우선 Pinky가 20 cm 지나가면 이어서 감. 비키는 방법을 비용표(길 길이 + 목적지 반대 이동 × 3)로 고름:
+ <span class="tag">wait 제자리</span><span class="tag">gap 가운데 4인 테이블 사이 틈 (0.90, 0)</span><span class="tag">wall 빠른 벽붙기(통로 선에서 16.7 cm 벽 쪽)</span><span class="tag">side 옆 비켜서기</span><span class="tag">retreat 통로 들어오기 전 자리</span><span class="tag">backaway 반대쪽으로 최대 30 cm</span><span class="tag">follow 뒤따르기</span><span class="tag">outrun 앞서 가기</span>
+ . 조리대 구역 안에서는 비키지 않고 제자리 대기(v64). 같은 목적지에서 비킴 3회 상한.</li>
+<li><b>우회(detour):</b> Nav2가 그린 길이 우선 Pinky 통로를 40 cm 넘게 쓰고, 6 s 안에 정면으로 만날 것으로 예측되면(0.1 s 간격 시뮬레이션) 반대 통로로 거쳐 갈 점을 넣음. 8 s 동안 충돌 예측이 없으면 원래 길로 복귀(작업당 2회).</li>
+<li><b>나오기(12-01 실물):</b> 중앙 틈·벽붙기에서 나올 때 들어온 자세 그대로 곧게 후진(0.05 m/s, 최대 22~30 cm, 방향 15° 넘게 틀어지면 시작 안 함), 그 뒤 회전.</li>
+<li><b>실물 안전 장치(12-01):</b> 종료·멈춤·Ctrl+C·SIGTERM·예외 때 정지 Twist 연속 발행(<code>_GuardedPub</code>, <code>atexit</code>), 비킬 방법이 없으면 사람 호출로 정지하고 다음 입력까지 움직이지 않음, 옆 벽 쪽 물러남 제한, 시작 때 <code>/map</code> 원점 확인.</li></ul>
+
+<h3>3.4 11-24 → 12-01 변화(B 자체 문서 요약)</h3>
+<div class="tw"><table><tr><th>항목</th><th>11-24</th><th>12-01</th></tr>
+<tr><td>콘솔</td><td>v58 (Gazebo만)</td><td>Gazebo v73a, 실물 파생본 추가</td></tr>
+<tr><td>Gazebo 우선 2대</td><td>도착 못 하는 명령 있음, 이동 실패 1~5</td><td>8/8 도착, 이동 실패 0, 평균 61 s (1회)</td></tr>
+<tr><td>실물</td><td>없음</td><td>혼자 4/4, 우선 1대 10/10, 우선 2대 "대기→튀김" 성공 / "튀김→대기" <span class="ng">실패</span>(사람이 멈춤, 접촉 없음), 별도로 우선 Pinky 끝 회전 중 가벼운 접촉 1회(미수정)</td></tr>
+<tr><td>찾은 문제</td><td colspan="2">로봇 시계가 늦어 Nav2 오류 102(PC를 시간 서버로 해결), 회피 실패 시 옛 후진 방식으로 넘어가 벽에서 못 나옴(곧은 후진으로), 출발 허락 검사가 다시 멈추게 하는 검사보다 느슨해 출발·대기 반복(Gazebo에서 2단 출발 방식 시험 중, 공유본에는 없음)</td></tr></table></div>
+<p class="mut">B 스스로 "대부분 조건당 1회라 성공률은 확인하지 못함"이라고 적었습니다. 영상(12-01)에는 실제 매장 모형에서 Pinky 3대가 통로와 가운데 테이블 사이를 오가는 장면이 담겨 있습니다(시점별 판단은 영상만으로 확인하지 못함).</p>
+
+<h2 id="s4">4. 같은 지도 위의 두 좌표계</h2>
+<p>B의 지도는 A의 <code>test_map_v06</code>과 같은 pgm이고 원점만 (+0.10, −0.19) m 옮겼습니다. 그래서 <b>B 좌표 = A 지도 좌표 + (0.10, −0.19)</b>로 바꿔 겹쳐 그렸습니다.</p>
+<figure><svg viewBox="0 0 820 460" role="img" aria-label="test_map_v06 위에 두 패키지의 지점을 겹친 그림" style="width:100%;max-width:820px;height:auto;color:var(--fg)">
+<style>.an{font:11px sans-serif;fill:#1f6feb}.bn{font:11px sans-serif;fill:#b5651d}.lg{font:12px sans-serif;font-weight:700}</style>
+<rect x="30.0" y="30.0" width="760" height="400" fill="none" stroke="currentColor" stroke-width="3"/>
+<rect x="30.0" y="30.0" width="68" height="400" fill="#1a7f45" opacity=".13"/>
+<text x="34.0" y="414.0" class="lg" fill="#1a7f45">A: 조리 구역</text>
+<rect x="654.0" y="30.0" width="136" height="400" fill="#d9822b" opacity=".16"/>
+<text x="664.0" y="414.0" class="lg" fill="#b5651d">B: 조리대 구역</text>
+<line x1="150.0" y1="141.4" x2="638.0" y2="141.4" stroke="#c0392b" stroke-width="10" opacity=".18" stroke-linecap="round"/>
+<circle cx="150.0" cy="141.4" r="7" fill="none" stroke="#c0392b" stroke-dasharray="3 2"/>
+<circle cx="638.0" cy="141.4" r="7" fill="none" stroke="#c0392b" stroke-dasharray="3 2"/>
+<rect x="365" y="69.6" width="10" height="10" fill="none" stroke="#c0392b"/>
+<rect x="465" y="69.6" width="10" height="10" fill="none" stroke="#c0392b"/>
+<rect x="89" y="69.6" width="10" height="10" fill="none" stroke="#c0392b"/>
+<line x1="150.0" y1="318.6" x2="638.0" y2="318.6" stroke="#c0392b" stroke-width="10" opacity=".18" stroke-linecap="round"/>
+<circle cx="150.0" cy="318.6" r="7" fill="none" stroke="#c0392b" stroke-dasharray="3 2"/>
+<circle cx="638.0" cy="318.6" r="7" fill="none" stroke="#c0392b" stroke-dasharray="3 2"/>
+<rect x="365" y="380.4" width="10" height="10" fill="none" stroke="#c0392b"/>
+<rect x="465" y="380.4" width="10" height="10" fill="none" stroke="#c0392b"/>
+<rect x="89" y="380.4" width="10" height="10" fill="none" stroke="#c0392b"/>
+<circle cx="390.0" cy="230.0" r="16" fill="none" stroke="#c0392b" stroke-dasharray="4 3"/>
+<line x1="119.6" y1="130.4" x2="254.4" y2="130.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="254.4" y1="130.4" x2="389.6" y2="130.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="389.6" y1="130.4" x2="549.6" y2="130.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="549.6" y1="130.4" x2="659.6" y2="130.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="119.6" y1="320.4" x2="254.4" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="254.4" y1="320.4" x2="389.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="389.6" y1="320.4" x2="549.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="549.6" y1="320.4" x2="659.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="119.6" y1="130.4" x2="119.6" y2="225.2" stroke="#1f6feb" stroke-width="2"/>
+<line x1="119.6" y1="225.2" x2="119.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="389.6" y1="130.4" x2="389.6" y2="225.2" stroke="#1f6feb" stroke-width="2"/>
+<line x1="389.6" y1="225.2" x2="389.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="659.6" y1="130.4" x2="659.6" y2="225.2" stroke="#1f6feb" stroke-width="2"/>
+<line x1="659.6" y1="225.2" x2="659.6" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="119.6" y1="225.2" x2="75.6" y2="225.2" stroke="#1f6feb" stroke-width="2"/>
+<line x1="659.6" y1="320.4" x2="742.4" y2="320.4" stroke="#1f6feb" stroke-width="2"/>
+<line x1="659.6" y1="225.2" x2="742.4" y2="225.2" stroke="#1f6feb" stroke-width="2"/>
+<line x1="659.6" y1="130.4" x2="742.4" y2="130.4" stroke="#1f6feb" stroke-width="2"/>
+<circle cx="119.6" cy="130.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="126.6" y="123.4" class="an">A1</text>
+<circle cx="119.6" cy="320.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="126.6" y="313.4" class="an">B1</text>
+<circle cx="254.4" cy="130.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="261.4" y="123.4" class="an">A2</text>
+<circle cx="254.4" cy="320.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="261.4" y="313.4" class="an">B2</text>
+<circle cx="389.6" cy="130.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="396.6" y="123.4" class="an">A3</text>
+<circle cx="389.6" cy="320.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="396.6" y="313.4" class="an">B3</text>
+<circle cx="549.6" cy="130.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="556.6" y="123.4" class="an">A4</text>
+<circle cx="549.6" cy="320.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="556.6" y="313.4" class="an">B4</text>
+<circle cx="659.6" cy="130.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="666.6" y="123.4" class="an">A5</text>
+<circle cx="659.6" cy="320.4" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="666.6" y="313.4" class="an">B5</text>
+<circle cx="119.6" cy="225.2" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="126.6" y="218.2" class="an">D1_IN</text>
+<circle cx="389.6" cy="225.2" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="396.6" y="218.2" class="an">C2</text>
+<circle cx="659.6" cy="225.2" r="5" fill="#1f6feb" stroke="#1f6feb" stroke-width="2"/>
+<text x="666.6" y="218.2" class="an">C3</text>
+<circle cx="75.6" cy="225.2" r="5" fill="#fff" stroke="#1f6feb" stroke-width="2"/>
+<text x="71.6" y="243.2" class="an" text-anchor="middle">D1_STOP</text>
+<circle cx="742.4" cy="320.4" r="5" fill="#fff" stroke="#1f6feb" stroke-width="2"/>
+<text x="749.4" y="313.4" class="an">H1</text>
+<circle cx="742.4" cy="225.2" r="5" fill="#fff" stroke="#1f6feb" stroke-width="2"/>
+<text x="749.4" y="218.2" class="an">H2</text>
+<circle cx="742.4" cy="130.4" r="5" fill="#fff" stroke="#1f6feb" stroke-width="2"/>
+<text x="749.4" y="123.4" class="an">H3</text>
+<rect x="106" y="226" width="8" height="8" fill="#d9822b" transform="rotate(45 110.0 230.0)"/>
+<text x="116" y="245" class="bn">대기</text>
+<rect x="714" y="126" width="8" height="8" fill="#d9822b" transform="rotate(45 718.0 130.0)"/>
+<text x="724" y="145" class="bn">튀김</text>
+<rect x="714" y="326" width="8" height="8" fill="#d9822b" transform="rotate(45 718.0 330.0)"/>
+<text x="724" y="345" class="bn">볶음밥</text>
+<rect x="106" y="110" width="8" height="8" fill="#d9822b" transform="rotate(45 110.0 114.0)"/>
+<text x="116" y="129" class="bn">안내</text>
+<rect x="246" y="110" width="8" height="8" fill="#d9822b" transform="rotate(45 250.0 114.0)"/>
+<text x="256" y="129" class="bn">2인</text>
+<rect x="256" y="150" width="8" height="8" fill="#d9822b" transform="rotate(45 260.0 154.0)"/>
+<text x="266" y="169" class="bn">4인</text>
+<rect x="586" y="342" width="8" height="8" fill="#d9822b" transform="rotate(45 590.0 346.0)"/>
+<text x="596" y="361" class="bn">2번</text>
+<rect x="102.4" y="135.2" width="8" height="8" fill="#d9822b" transform="rotate(45 106.4 139.2)"/>
+<text x="112.4" y="154.2" class="bn">출발</text>
+<rect x="171.6" y="136.8" width="8" height="8" fill="#d9822b" transform="rotate(45 175.6 140.8)"/>
+<text x="181.6" y="155.8" class="bn">앞</text>
+<rect x="587.6" y="137.6" width="8" height="8" fill="#d9822b" transform="rotate(45 591.6 141.6)"/>
+<text x="597.6" y="156.6" class="bn">B</text>
+<text x="30.0" y="452" style="font:11px sans-serif" fill="currentColor">x 0 (왼쪽 벽 안쪽 면)</text>
+<text x="670" y="452" style="font:11px sans-serif" fill="currentColor">x 1.9 (오른쪽 벽)</text>
+</svg><figcaption><span class="A">파란 원·선</span> = A 로드맵 노드·통로(흰 원 = 홈·도크), <span class="B">주황 마름모</span> = B 지점, 붉은 띠 = B 우선 Pinky 왕복선(점선 원 = 끝 회전 자리 x 0.30·1.52), 붉은 네모 = B 양보 자리(빠른 벽붙기 x 0.85·1.10, 충전대끝 x 0.16), 붉은 점선 원 = B 중앙 틈. 좌표는 B 좌표계(m).</figcaption></figure>
+<div class="tw"><table><tr><th>대응</th><th class="A">A (B 좌표로 환산)</th><th class="B">B</th><th>차이</th></tr>
+<tr><td>위 통로</td><td>A1~A5 y +0.249</td><td>선 y +0.2215</td><td>2.75 cm (A 노드는 5 cm 칸 판독값, B는 구성도 값. B 문서도 "맵은 +0.249로 읽히지만 양자화 오차"라고 적음)</td></tr>
+<tr><td>아래 통로</td><td>B1~B5 y −0.226</td><td>선 y −0.2215</td><td>0.45 cm</td></tr>
+<tr><td>가운데 틈</td><td>C2 (0.899, 0.012), 위·아래 통로를 잇는 <b>건너는 길</b></td><td>(0.90, 0.0), <b>비켜 서는 주머니</b></td><td>같은 자리를 A는 통로로, B는 대피 자리로 씀</td></tr>
+<tr><td>왼쪽 끝 가운데</td><td>D1_STOP (0.114, 0.012) = <b>조리대 도크</b>(후진 도킹, 음식 받는 곳·퇴식구)</td><td>대기 (0.2, 0.0) = <b>충전대·주차</b>(마커 1, 전진 주차)</td><td rowspan="2" class="ng">끝의 의미가 서로 반대</td></tr>
+<tr><td>오른쪽 끝</td><td>H1 (1.781, −0.226)·H2·H3 (1.781, 0.249) = <b>충전소·홈</b></td><td>튀김 (1.72, 0.25)·볶음밥 (1.72, −0.25) = <b>조리대</b>(x 1.56~1.90 조리대 구역)</td></tr>
+<tr><td>통로 끝</td><td>A1·B1 x 0.224, A5·B5 x 1.574</td><td>우선 Pinky 회전 x 0.30, 1.52</td><td>A의 끝 노드는 B 우선 Pinky가 도는 자리보다 바깥쪽</td></tr></table></div>
+<div class="box warn"><b>가장 먼저 확인할 것:</b> A의 <code>store</code> 메모는 "테이블 번호와 배치는 proto를 180도 돌린 것(가정)", "조리 팔 위치는 실측하지 않은 임시 값"이라고 적었고, B는 "조리대 바닥 x 1.56~1.90, 맵에는 안 보임, 실물 확인 필요"라고 적었습니다. <b>둘 다 가정</b>이라 어느 쪽이 실제 매장과 맞는지 이 보고서로는 판단할 수 없습니다(확인 필요). A의 12-01 실기기 흐름은 D1_STOP을 조리대로 써서 통과했으므로, 적어도 A가 쓰는 자리는 실물에서 도달 가능합니다.</div>
+
+<h2 id="s5">5. 항목별 차이</h2>
+<div class="tw"><table><tr><th>항목</th><th class="A">A: FryBot</th><th class="B">B: pinky_reverse</th></tr>
+<tr><td>설계 철학</td><td>중앙 관제가 시간까지 계획. 로봇은 허가받은 구간만</td><td>각 로봇이 자기 판단. 우선 Pinky는 무조건 직진(라이다로 섬), 내 Pinky가 예측·회피</td></tr>
+<tr><td>충돌을 피하는 시점</td><td>계획할 때(예약표로 같은 시간 같은 노드 금지) + 실행 락</td><td>실행 중(0.2 s 마다 위치 보고 판단) + 우선 Pinky의 라이다 정지</td></tr>
+<tr><td>경로</td><td>로드맵 그래프(노드 17)에서 SIPP. Nav2는 10~30 cm 구간 하나씩</td><td>Nav2가 목적지까지 자유 경로(NavFn). 콘솔이 그 길을 보고 우회점 추가</td></tr>
+<tr><td>로봇 수</td><td>N대(시뮬 7대, 실기기 3대 확인). 모든 로봇이 같은 규칙</td><td>"내 Pinky" 1대 + 우선 Pinky 최대 2대(토픽 두 개 고정). 우선 Pinky끼리는 서로를 보지 않으므로 다른 통로에 둬야 함</td></tr>
+<tr><td>통신</td><td>도메인 하나(73), <code>/pinkyN/</code> 네임스페이스, peers 탐색, 관제 생존 신호 5 Hz, 상태 10 Hz</td><td>로봇마다 도메인(73/74/75), 네임스페이스 없음, 두 도메인을 여는 프로세스로 위치만 전달</td></tr>
+<tr><td>제어 주체</td><td>로봇 위의 <code>mobile_controller</code>(Pi)</td><td>PC 위의 콘솔·우선 Pinky 프로그램이 로봇의 <code>/cmd_vel</code>·Nav2를 원격으로 씀</td></tr>
+<tr><td>속도</td><td>0.08 m/s(Nav2 <code>desired_linear_vel</code> 0.08, 실기기 권장 계획 0.135), 안내 0.05</td><td>내 Pinky Nav2 0.2 m/s(평균 0.15 가정), 우선 Pinky 0.10, 후진 0.05</td></tr>
+<tr><td>도착 허용 오차</td><td>xy 1.5 cm, 방향은 제어기가 직접 회전</td><td>xy 7 cm, yaw 0.25 rad</td></tr>
+<tr><td>로봇 간 거리 기준</td><td>중심 15.5 cm(노드 점유), 보고 위치 12 cm</td><td>우선 Pinky 앞 38 cm(겉면)·좌우 7.5 cm에서 섬, 콘솔은 중심 45 cm 앞에서 정지, 통로 선에서 16.5 cm 벗어나야 비킨 것</td></tr>
+<tr><td>막혔을 때</td><td>관제가 재계획·양보 지시·20 s 뒤 보류+알람(사람이 <code>RETRY_TASK</code>)</td><td>콘솔이 costmap을 보고 빈 쪽으로 최대 20 cm 빼고 재시도 3회, 비킬 방법 없으면 사람 호출 정지</td></tr>
+<tr><td>정지·비상</td><td>관리자 <code>ESTOP</code>, 생존 신호 1 s 끊김 정지, 드라이버 0.3 s 감시. <span class="ng">노드 종료 때 0 속도 없음(R1-5)</span></td><td>종료·예외·SIGTERM 때 0 속도 여러 번(우선 Pinky 8회×0.1 s). 비상 정지 채널·생존 신호는 없음(PC 프로그램이 죽으면 로봇은 마지막 속도를 유지한 적이 있다고 README에 적음)</td></tr>
+<tr><td>도킹</td><td>Nav2 <code>docking_server</code>, v06b는 지도 좌표 도크·후진</td><td>자체 <code>aruco_dock.py</code>(마커 1·12~15, 전진, 판 앞 3 cm). 실물 주차는 미확인</td></tr>
+<tr><td>위치 추정</td><td>1 cm 지도, <code>sigma_hit 0.05</code>, 자동 위치 찾기·감시·천장 카메라</td><td>5 cm 지도, <code>sigma_hit 0.1</code>, 초기 위치는 사람이 줌(우선 Pinky는 시작 자리 initpose + 12 cm 점검)</td></tr>
+<tr><td>매장 업무</td><td>접수·주문·조리·서빙·회수·배터리·관리자 화면</td><td>콘솔 임무(입장→안내→테이블→복귀)만. 주문·조리 없음</td></tr>
+<tr><td>시험 수단</td><td>pytest 212개, <code>fleet_bench</code>, 경량 시뮬, Gazebo, <code>analyze_run</code>·<code>replay_run</code></td><td>Gazebo 월드 3종, <code>log_metrics.py</code>(로그 문자열 집계)</td></tr>
+<tr><td>강점</td><td>여러 대에서 규칙이 일관되고 교착을 구조적으로 막음. 업무 전체가 붙어 있음. 실기기 3대 흐름 통과</td><td>빠름(Nav2 속도 설정 0.2 vs 0.08 m/s, 실제 평균 속도 비는 확인 필요). 지도에 없는 로봇·사람에게도 반응할 여지(라이다 기반). 실물 안전 장치를 실제 사고에서 배움</td></tr>
+<tr><td>약점</td><td>느림. 관제·네트워크에 의존. 지도에 없는 물체에 약함(Nav2 실패 → 보류)</td><td>판단 규칙이 많고(상수 100개 이상, 승인 이력 주석) 상황별 예외가 쌓임. 우선 Pinky의 움직임을 "통로 선 왕복"으로 가정. 반복 성공률 미확인. 3대에서 실패 사례</td></tr></table></div>
+
+<h2 id="s6">6. A+B 결과 예측(4가지 조합)</h2>
+<p>"A+B"를 어떻게 합치느냐에 따라 결과가 크게 다릅니다. 가능한 조합 네 가지를 각각 예측했습니다. <b>S4의 수치만 실제 모의로 낸 값</b>이고, 나머지는 코드 구조로 추론한 예측입니다.</p>
+
+<h3>S1. 그대로 공존: A가 관제하는 로봇들 + B 콘솔이 모는 로봇 한 대를 같은 매장에서</h3>
+<div class="box warn"><b>예측: 운영 불가에 가까움(권장하지 않음)</b>
+<ul>
+<li>A의 관제는 B 로봇을 모릅니다(<code>/fleet/robot_status</code>를 보내지 않음). 예약표에 없으므로 A는 B 로봇이 서 있는 노드로 허가를 냅니다. A 로봇은 Nav2 costmap 충돌 검사로 서고, 재시도 → <code>NAV2_FAILED</code> → 5 cm 물러남 → 재계획을 반복하다 20 s 뒤 <code>SUSPENDED</code>가 될 것으로 예측합니다.</li>
+<li>B 콘솔은 <code>/priority_pinky/pose</code>로 오는 로봇만 "우선 Pinky"로 봅니다. A 로봇은 그냥 costmap 장애물이라 B의 막힘 풀기(빈 쪽으로 최대 20 cm, 3회)가 돕니다. 이 움직임은 A의 계획과 무관하므로, 32 cm 통로에서 서로 비키려다 다시 막는 상황이 생길 수 있습니다.</li>
+<li>B가 대피 자리로 쓰는 가운데 틈 (0.90, 0)은 A의 C2(위·아래를 잇는 유일한 가운데 통로)입니다. B 로봇이 거기서 기다리면 A의 가운데 횡단이 막힙니다.</li>
+<li>조리대 해석이 반대라, B의 "튀김/볶음밥"은 A의 충전소 H1·H3 바로 앞(약 6 cm)입니다. 홈에서 펴진 서빙 팔(A는 홈에서 0도로 폄)과 B 로봇이 같은 자리를 쓰게 됩니다.</li>
+<li>통신: B 내 Pinky는 도메인 73에 네임스페이스 없이 Nav2·<code>/map</code>·<code>/tf</code>를 냅니다. A도 도메인 73입니다. 이름이 겹치지는 않을 것으로 보이나(A는 <code>/pinkyN/</code>), 같은 도메인에 노드가 늘어 A가 피하려던 탐색 부하(T-38)가 늘어납니다. 실제 충돌 여부는 확인 필요.</li></ul></div>
+
+<h3>S2. 브리지: A 로봇의 위치를 B의 "우선 Pinky" 토픽으로 넘겨 B가 비키게 함</h3>
+<div class="box note"><b>예측: S1보다 낫지만 구조적으로 어긋남(시험용으로만)</b>
+<ul>
+<li>할 일: A의 <code>/fleet/robot_status</code>(x, y, yaw)를 좌표 변환(+0.10, −0.19)해 <code>/priority_pinky/pose</code>, <code>/priority_pinky_2/pose</code>로 내는 작은 노드. 받을 자리가 두 개뿐이라 A 로봇 3대 중 2대만 보입니다.</li>
+<li>B의 예측은 "우선 Pinky는 y ±0.2215 통로 선을 x 0.30~1.52 사이에서 0.10 m/s로 왕복하고 끝에서 3 s 쉬고 돈다"는 가정 위에 있습니다(<code>predict_conflict</code>, <code>follow_behind</code>, <code>pre_end</code>, <code>PRIO_END_X</code>). A 로봇은 C2·C3·D1_IN으로 통로를 건너고, 테이블 앞(A2, B4 등)에 서서 팔 작업을 하고, x 1.78 홈으로 들어갑니다. 이 움직임은 가정 밖이라 "지나갔다/돌아온다" 판단이 틀릴 수 있습니다.</li>
+<li>B 방식은 우선 Pinky가 앞 38 cm에서 <b>스스로 서 주는 것</b>에 기댑니다. A 로봇은 일반 구간에서 이 규칙이 없고(앞 라이다 정지는 도킹·막다른 곳 출발에만), Nav2 충돌 검사로만 섭니다. 실제로 서는 거리가 다릅니다(확인 필요).</li>
+<li>A는 여전히 B 로봇을 모르므로 S1의 C2 막힘·보류 문제는 그대로 남습니다. 반대 방향 브리지(B 로봇 위치를 A에 <code>RobotStatus</code>로 보고)를 더하면 A가 B 로봇을 "서 있는 로봇"으로 보고 12 cm 점유로 피하지만, A는 그 로봇에게 허가를 낼 수 없어 길을 비키게 할 방법이 없습니다.</li></ul></div>
+
+<h3>S3. A 중심 + B의 실물 교훈 이식 (권장)</h3>
+<div class="box key"><b>예측: 위험이 작은 몇 가지만 골라 넣으면 A의 안전 여유가 늘어남</b>
+<div class="tw"><table><tr><th>B에서 가져올 것</th><th>A의 해당 위치·현재 상태</th><th>예상 효과</th><th>위험</th></tr>
+<tr><td>종료·예외·SIGTERM 때 0 속도 여러 번 발행(<code>_GuardedPub</code>, <code>atexit</code>, 8회×0.1 s)</td><td><code>mobile_controller.main()</code>: 종료 때 자세 저장만, 0 속도 없음(R1-5 미해결). <code>pinky_driver</code> 0.3 s 감시가 있어 실제 남는 이동은 약 3.3~3.7 cm(MT-6)</td><td>직접 주행(회전·양보 후진·막다른 곳 출발) 중 노드가 죽을 때의 남는 이동을 드라이버 감시 전에 끊음. 이중 방어</td><td>낮음(정지 방향)</td></tr>
+<tr><td>로봇·PC 시계 점검(B: 로봇 시계가 늦어 Nav2 오류 102, 양보만 반복)</td><td>A 문서에 같은 증상 기록 없음. <code>robot_remote --check</code>에 시각 차이 확인 항목 없음</td><td>원인을 찾기 어려운 Nav2 실패를 기동 전에 걸러냄(예방)</td><td>없음(점검만)</td></tr>
+<tr><td>기동 때 받은 <code>/map</code>의 원점·해상도 대조(<code>check_map_origin</code>)</td><td>A는 <code>map_id</code> 일치와 배포에 기댐. 체크리스트에 PC·로봇 md5 불일치 사례가 있음</td><td>배포 누락으로 지도가 다를 때 조용히 어긋나는 것을 막음</td><td>낮음</td></tr>
+<tr><td>곧은 후진 나오기의 중단 조건(방향 15° 초과·옆 5 cm 벗어남이면 시작·계속 안 함, 최대 거리 상한, 상대가 출구 30 cm 안이면 멈춤)</td><td>A도 막다른 곳 출발·양보에서 <code>cmd_vel</code> 직선 주행(T-42·T-44), 뒤 라이다 0.10 m 검사</td><td>자세가 틀어진 채 벽 쪽으로 후진하는 경우를 줄임. 효과 크기는 확인 필요</td><td>중간(주행 동작 변경, 경량 시뮬·실기기 확인 필요)</td></tr></table></div>
+<p><b>가져오지 않을 것:</b> B의 Nav2 값(0.2 m/s, lookahead 0.3~0.9 m, 도착 7 cm)은 A의 10~30 cm 구간과 15.5 cm 점유 규칙과 맞지 않습니다(구간보다 lookahead가 김). B의 예측·우회 휴리스틱은 A의 시간 예약이 이미 같은 문제를 계획 단계에서 풉니다. 로봇별 도메인 분리는 A의 peers 탐색과 겹칩니다.</p></div>
+
+<h3>S4. B의 실험 상황을 A의 관제로 재현 (모의 실행함)</h3>
+<p>B가 푸는 문제("좁은 통로에서 다른 로봇과 마주침")를 A의 관제가 같은 지도에서 어떻게 처리하는지 보려고, ROS 없이 관제 코어를 그대로 돌리는 <code>fleet_bench</code>로 <code>test_map_v06b</code>에서 이동 명령을 무작위로 넣어 보았습니다. B의 "우선 Pinky 왕복"과 똑같은 시나리오는 아니고, 로봇마다 한가해지면 다음 이동 명령을 받는 방식입니다.</p>
+<pre>ros2 run frybot_control fleet_bench --scenario moves --map-id test_map_v06b \
+    --schedulers min_cost_eta_rh --planners sipp --seeds 5 --jobs 5 --check --robots {2|3} [--time-model measured --plan-speed 0.135 --plan-overhead 2.27]</pre>
+<div class="tw"><table><tr><th>조건</th><th>완료</th><th>전체 소요 중앙값 [최소~최대]</th><th>명령 수</th><th>최소 로봇 간격</th><th>점유 대기(씨앗 평균)</th><th>재계획 / 양보 / 물러남(씨앗 평균 횟수)</th><th>20 s 넘는 의도된 대기</th><th>--check</th></tr>
+<tr><td>2대, 이상 모델(0.08 m/s)</td><td>5/5</td><td>145.5 s [118.9~180.0]</td><td>16</td><td>0.207 m</td><td>0.0 s</td><td>0.0 / 0.6 / 0.6</td><td>0</td><td class="ok">통과</td></tr>
+<tr><td>3대, 이상 모델(0.08 m/s)</td><td>5/5</td><td>187.8 s [174.2~241.9]</td><td>24</td><td>0.207 m</td><td>8.0 s</td><td>1.6 / 4.6 / 5.8</td><td>2건(최대 35 s)</td><td class="ng">실패</td></tr>
+<tr><td>3대, 실측 모델(2.27 s + 거리/0.135)</td><td>5/5</td><td>228.7 s [217.7~381.4]</td><td>24</td><td>0.207 m</td><td>23.4 s</td><td>3.4 / 4.6 / 7.0</td><td>6건(최대 41 s)</td><td class="ng">실패</td></tr></table></div>
+<p class="mut">"실패"는 충돌이나 중단이 아니라 "계획상 출발 전·비켜 선 뒤 대기가 20 s를 넘은 경우 0건" 기준을 못 넘은 것입니다. 세 조건 모두 모든 명령을 끝냈고, 최소 간격 0.207 m는 기준 0.155 m보다 큽니다. 모의 로봇은 Nav2 실패를 내지 않으므로 실기기 정체는 반영되지 않습니다.</p>
+<div class="box note"><b>해석(예측 포함)</b>
+<ul><li>A 관제는 3대가 같은 통로를 써도 <b>마주 본 채 정지하는 상황을 계획 단계에서 피하고</b>, 그 대가로 기다림이 길어집니다(20 s 넘는 대기 2~6건). B가 실물에서 겪은 "출발·대기 반복" 같은 진동은 A에서는 예약 구조상 생기기 어렵습니다. 대신 A는 "오래 기다림"으로 나타납니다.</li>
+<li>속도는 B가 빠릅니다. B Gazebo 우선 2대 시험에서 이동 한 번 평균 61 s(1회)였습니다. A 모의는 명령별 소요를 이번에 따로 뽑지 않았고 지도·명령도 달라 직접 비교할 수 없습니다.</li>
+<li>B의 "우선 Pinky는 피하지 않는다"는 A에서 임무 우선순위(<code>GUIDE·SERVE 3 &gt; COLLECT 1</code>)와 우선순위 뒤집기로 표현됩니다. 한 로봇을 늘 우선으로 두려면 그 로봇의 임무를 높은 우선순위로 넣으면 됩니다(별도 개발 없이 가능하나 B 상황 그대로의 모의는 하지 않았음).</li></ul></div>
+
+<h3>6.5 조합별 요약</h3>
+<div class="tw"><table><tr><th>조합</th><th>예상 결과</th><th>필요한 작업</th><th>판단</th></tr>
+<tr><td>S1 그대로 공존</td><td>서로 모르는 두 제어가 맞물려 정체·보류, 가운데 틈 막힘</td><td>없음(바로 가능)</td><td class="ng">하지 않음</td></tr>
+<tr><td>S2 위치 브리지</td><td>B가 A 로봇을 피하긴 하지만 가정이 어긋나 판단 오류 가능, A 쪽 문제는 남음</td><td>브리지 노드 1개, 좌표 변환, 끝 의미 정리</td><td class="part">시험용</td></tr>
+<tr><td>S3 A + B 교훈</td><td>A의 안전 여유 증가, 동작 변화 작음</td><td>항목별 소규모 수정 + 경량 시뮬·실기기 확인</td><td class="ok">권장</td></tr>
+<tr><td>S4 B 상황을 A로</td><td>마주침 없이 기다림으로 해결(모의 확인), 대신 느림</td><td>없음(지금 코드)</td><td class="ok">비교 근거로 사용</td></tr></table></div>
+
+<h2 id="s7">7. 권장안과 단계</h2>
+<ol>
+<li><b>좌표·의미 정리(코드 수정 없음):</b> 조리대가 왼쪽(A)인지 오른쪽(B)인지 실물에서 확인하고, B 팀과 원점 차이 (+0.10, −0.19)와 통로 y 값(0.249/−0.226 vs ±0.2215)을 맞춘 표를 공유합니다.</li>
+<li><b>S3의 낮은 위험 항목 먼저:</b> 종료 때 0 속도 연속 발행(R1-5), 기동 전 시계 점검, <code>/map</code> 원점 대조. 확인: pytest, 경량 시뮬 demo 후 <code>stop_all.sh</code>로 종료할 때 0 속도가 나가는지 토픽 기록, 실기기 확인 필요.</li>
+<li><b>곧은 후진 중단 조건:</b> A의 막다른 곳 출발·양보 후진에 B의 방향·옆 오차 조건을 비교 검토. 확인: <code>sim.launch.py map_id:=test_map_v06b</code> + <code>scenario --scenario demo</code> + <code>analyze_run</code>, 실기기 확인 필요.</li>
+<li><b>B의 실물 실패 사례를 A로 재현:</b> 우선 Pinky 2대 "튀김→대기" 실패와 같은 배치(위·아래 통로에 로봇, 오른쪽 끝→왼쪽 끝 이동)를 A의 <code>MOVE_TO_VERTEX</code>로 경량 시뮬에서 실행해 A가 어떻게 처리하는지 기록. 발표 자료에서 두 방식을 비교하는 근거가 됩니다.</li>
+<li>S1·S2는 위 결과를 본 뒤에도 필요할 때만, 사람이 손닿는 거리에서 시험합니다.</li></ol>
+
+<h2 id="s8">8. 확인 필요 목록</h2>
+<ul>
+<li>조리대 위치: A(왼쪽, D1_STOP·조리 팔 x −0.19) vs B(오른쪽 x 1.56~1.90). 둘 다 가정.</li>
+<li>B 지도 원점 (+0.10, −0.19)의 정확도: B 문서도 "칸 5 cm라 ±2.5 cm 불확실"이라고 적음. A는 v06b(1 cm)로 AMCL 치우침을 줄였으므로, 두 좌표를 섞으면 최대 2.5 cm 안팎이 추가로 어긋날 수 있음.</li>
+<li>S1에서 두 시스템이 같은 도메인 73에서 이름·TF가 실제로 겹치지 않는지.</li>
+<li>A 로봇이 일반 구간에서 앞 물체에 실제로 서는 거리(Nav2 충돌 검사)와 B 우선 Pinky의 38 cm 기준의 차이.</li>
+<li>B 실물 성공률(조건당 1회), 우선 Pinky 끝 회전 접촉(미수정), 실물 마커 주차.</li>
+<li>S3 각 항목의 실기기 효과.</li></ul>
+
+<h2 id="s9">9. 부록: 상수·설정 대조</h2>
+<h3>9.1 Nav2 설정</h3>
+<div class="tw"><table><tr><th>항목</th><th class="A">A <code>nav2_store.yaml</code></th><th class="B">B <code>nav2_params_real.yaml</code></th></tr>
+<tr><td>제어기</td><td>RPP 두 개(<code>FollowPath</code>, 후진 <code>FollowPathReverse</code>)</td><td>RPP 하나, 후진 끔</td></tr>
+<tr><td>속도</td><td>0.08 m/s</td><td>0.2 m/s</td></tr>
+<tr><td>lookahead</td><td>0.06 (0.04~0.10), 속도 비례 끔</td><td>0.6 (0.3~0.9), 속도 비례</td></tr>
+<tr><td>제자리 회전</td><td><code>use_rotate_to_heading: false</code>(실측 지도는 덮어써서 true), 1.5 rad/s</td><td>true, 1.0 rad/s</td></tr>
+<tr><td>도착 오차</td><td>xy 0.015, yaw 6.3(사실상 무시)</td><td>xy 0.07, yaw 0.25</td></tr>
+<tr><td>footprint</td><td>0.124 × 0.114 m</td><td>0.12 × 0.12 m</td></tr>
+<tr><td>costmap 해상도</td><td>0.01</td><td>0.02</td></tr>
+<tr><td>inflation</td><td>지역 0.07 / 40, 전역 런치가 넣음 / 30</td><td>0.12 / 15</td></tr>
+<tr><td>AMCL</td><td><code>sigma_hit 0.05</code>, <code>update_min_d 0.02</code></td><td><code>sigma_hit 0.1</code>, <code>update_min_d 0.15</code>, <code>laser_likelihood_max_dist 1.0</code></td></tr>
+<tr><td>행동 트리</td><td>구간용(제어기 선택 → 경로 → 추종), 복구 없음</td><td>1 Hz 재계획 + costmap 비우기 1회, 기본 복구 동작 없음</td></tr>
+<tr><td>도킹</td><td><code>docking_server</code>(SimpleNonChargingDock)</td><td>없음(별도 <code>aruco_dock.py</code>)</td></tr></table></div>
+<h3>9.2 B의 주요 상수(실물판)</h3>
+<div class="tw"><table><tr><th>상수</th><th>값</th><th>뜻</th></tr>
+<tr><td>PRIO_LANE_Y / BAND</td><td>0.2215 / 0.12 m</td><td>우선 Pinky 통로 선, 같은 통로로 보는 폭</td></tr>
+<tr><td>PRIO_MEET / AHEAD / LOOK / PASSED</td><td>1.20 / 0.70 / 0.60 / 0.20 m</td><td>마주침 판단 거리, 양보 시작, 내 길 미리 보기, 지나감 판정</td></tr>
+<tr><td>PRIO_STOP_AHEAD</td><td>0.45 m</td><td>우선 Pinky가 서는 중심 거리(라이다 0.38 + 몸 0.07)</td></tr>
+<tr><td>PRIO_JUDGE_W / CLEAR_Y</td><td>0.145 / 0.165 m</td><td>막힘 판정 좌우 폭, 비킨 것으로 보는 거리</td></tr>
+<tr><td>GAP_SPOTS</td><td>(0.90, 0.0)</td><td>가운데 테이블 사이 대피 자리(A의 C2)</td></tr>
+<tr><td>DETOUR_MIN / LOOK_T / BACK_T</td><td>0.40 m / 6 s / 8 s</td><td>우회 조건, 정면 예측 시간, 복귀 조건</td></tr>
+<tr><td>REV_CAP / REV_KEEP</td><td>0.05 / 0.60 m</td><td>우선 Pinky 쪽 후진 한 번 상한, 유지 간격</td></tr>
+<tr><td>DODGE_MAX / YIELD_BACK_MAX</td><td>3회 / 0.30 m</td><td>한 작업 비킴 상한, 목적지 반대 방향 누적 후퇴 상한</td></tr>
+<tr><td>KITCHEN_X0</td><td>1.56 m</td><td>조리대 구역 시작(이 안에서는 비키지 않음)</td></tr>
+<tr><td>우선 Pinky SPEED / AHEAD / SIDE / PAUSE</td><td>0.10 m/s / 0.38 m / 0.075 m / 3 s</td><td>왕복 속도, 앞 정지 거리, 좌우 폭, 끝 휴식</td></tr></table></div>
+
+<p class="mut" style="margin-top:36px">근거 파일: A — <code>src/frybot/README.md</code>, <code>docs/CODE_REVIEW_CHECKLIST.md</code>, <code>frybot_control/fleet_core.py</code>(:35~43, 양보 함수), <code>frybot_mobile/mobile_controller.py</code>(:1961~1976), <code>frybot_mobile/config/nav2_store.yaml</code>, <code>maps/test_map_v06b/roadmap.json</code>. B — <code>pinky_reverse/README.md</code>, <code>변경_비교_2026-12-01.html</code>, <code>real_wall/*</code>, <code>nav2_params_real.yaml</code>, <code>sim/aruco_dock.py</code>, <code>sim_wall/*</code>(머리말).</p>
+</main></body></html>

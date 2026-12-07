@@ -3,7 +3,10 @@
 See robot_remote.py and the registry ~/.config/frybot/robots.yaml.
 [수정 2026-11-18] P2: 등록부 위치를 실제 경로로(예전 config/robots.yaml).
 """
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
+import atexit
 import os
+import shutil
 
 from ament_index_python.packages import get_package_prefix
 from launch.actions import ExecuteProcess, LogInfo
@@ -63,6 +66,28 @@ def serving_robots(robots_file: str = '') -> list:
     return sorted(rid for rid in reg if mounted_arms(rid, arms))
 
 
+# [수정 2026-12-01] 작업 지시 20: 신규. 관제 PC 가 탐색할 조리 팔 Pi
+def cooking_arm_hosts(robots_file: str = '') -> list:
+    """등록부에서 켜진 조리 팔(role cooking)의 주소를 돌려준다.
+
+    real.launch.py cooking:=true 가 관제 PC 의 탐색 상대(ROS_STATIC_PEERS)에
+    더한다(Master 와 팔 Pi 의 cook_arm_driver 가 서로 보이게).
+
+    Args:
+        robots_file: 런치의 robots_file 인자. 비우면 기본 위치.
+
+    Returns:
+        주소 목록(팔 이름 순). 등록부나 arms 구역이 없거나 읽지 못하면 빈
+        목록.
+    """
+    try:
+        arms = load_arms(robots_file)
+    except (OSError, ValueError):
+        return []
+    return [str(cfg['host']) for _, cfg in sorted(arms.items())
+            if cfg.get('role') == 'cooking']
+
+
 def pick_robots(arg, reg):
     """Robot ids for a launch: 'pinky1,pinky3' = exactly these, '2' = pinky1..pinky2, '' = all registered ones."""
     from frybot_control.layout import robot_ids
@@ -115,8 +140,11 @@ def fleet_rviz_config(robot_ids, hide_displays: bool = False):
     if hide_displays:
         out = out.replace('Panels:\n- Class: rviz_common/Displays\n'
                           '  Name: Displays\n', 'Panels: []\n', 1)
-    # 임시 폴더는 지우지 않음
-    path = os.path.join(tempfile.mkdtemp(prefix='frybot_fleet_rviz_'), 'fleet.rviz')
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 지우지 않던 임시 폴더를
+    # 런치 프로세스(real·fleet_rviz)가 정상 종료할 때 atexit 로 지움
+    folder = tempfile.mkdtemp(prefix='frybot_fleet_rviz_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = os.path.join(folder, 'fleet.rviz')
     with open(path, 'w') as stream:
         stream.write(out)
     return path

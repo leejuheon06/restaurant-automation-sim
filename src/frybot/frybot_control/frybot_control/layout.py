@@ -314,6 +314,9 @@ class Graph:
         # robots are bigger than the node spacing in places: nodes closer than this cannot be occupied together
         self.conflict = {n: {k for k in self.nodes if k != n and math.dist(self.nodes[n], self.nodes[k]) < SAFE_DIST}
                          for n in self.nodes}
+        # [수정 2026-12-05] 작업 지시 27 삭제: 지도 키 exclusive_pairs(12-04
+        # 추가 4)를 읽던 _add_exclusive_pairs 와 호출. 쓰던 test_map_v07b 를
+        # 사용자 결정으로 지워 쓰는 지도가 없어짐
         self._sp = {}  # sp_from() 의 결과 캐시: 출발 노드 -> 거리표
         if self.map_id:
             # [수정 2026-11-20] 실측 지도의 매장 지점(roadmap.json 의
@@ -424,6 +427,69 @@ def obstacle_rects_cm():
     return r
 
 
+# [수정 2026-12-01] 신규: 실측 지도의 매장 정보(roadmap.json 의 store)를
+# 화면·매장 시뮬이 쓰는 형식으로. 가상 매장 to_json() 과 같은 키를 씀
+def store_json(map_id: str) -> dict | None:
+    """실측 지도의 매장 정보를 to_json() 과 같은 모양으로 돌려준다.
+
+    roadmap.json 의 store 키(테이블·입구·퇴식구·조리 팔, 지도 좌표 m)에
+    메뉴·노드·통로·지점 이름을 더한다. 화면·매장 시뮬(world)이 쓴다.
+
+    Args:
+        map_id: 실측 지도 이름.
+
+    Returns:
+        measured(True), map_id, note, bounds, tables, menu, nodes, edges,
+        alias, cook_arms(pos, yaw, label), door, dish_return, zones 를 담은
+        dict. 지도에 store 키가 없으면 None.
+
+    Raises:
+        ValueError: 목록에 없는 지도 이름일 때(profile).
+    """
+    data = profile(map_id)
+    store = data.get('store')
+    if not store:
+        return None
+    g = Graph(map_id=map_id)
+    tables = {}
+    for tid, t in store['tables'].items():
+        stops = g.table_nodes.get(f'T{tid}:serve', [])
+        tables[str(tid)] = {
+            'seats': int(t['seats']), 'zone': list(t['zone']),
+            'table': list(t['table']),
+            'chairs': [list(c) for c in t['chairs']],
+            'service': list(g.nodes[stops[0]]) if stops else None,
+            'serve': [list(g.nodes[n]) for n in stops]}
+    return {
+        'measured': True, 'map_id': map_id, 'note': store.get('note', ''),
+        'bounds': list(store['bounds']), 'tables': tables, 'menu': MENU,
+        'nodes': {k: list(v) for k, v in g.nodes.items()},
+        'edges': g.edges, 'alias': g.alias,
+        'cook_arms': {k: {'pos': list(v['pos']),
+                          'yaw': math.radians(float(v.get('yaw_deg', 0.0))),
+                          'label': v.get('label', k)}
+                      for k, v in store.get('cook_arms', {}).items()},
+        'door': list(store['door']),
+        'dish_return': list(store['dish_return']),
+        'zones': {k: list(v) for k, v in store.get('zones', {}).items()},
+    }
+
+
+# [수정 2026-12-01] 신규: 접수·주문에 쓸 실측 지도의 테이블 표
+def store_tables(map_id: str) -> dict:
+    """실측 지도 store 의 테이블 번호 -> 좌석 수 정보를 돌려준다.
+
+    Args:
+        map_id: 실측 지도 이름.
+
+    Returns:
+        {테이블 번호(int): {'seats': 좌석 수}}. store 키가 없으면 빈 dict.
+    """
+    store = profile(map_id).get('store') or {}
+    return {int(tid): {'seats': int(t['seats'])}
+            for tid, t in (store.get('tables') or {}).items()}
+
+
 def to_json():
     """가상 매장 도면을 화면·시뮬용 JSON dict 로 돌려준다.
 
@@ -434,7 +500,10 @@ def to_json():
         구역·충전대·테이블·메뉴·노드·통로·조리 팔 위치 등을 담은 dict.
     """
     g = Graph(map_id='')
-    rect = lambda r: [r[0] / 100, (H_CM - r[3]) / 100, r[2] / 100, (H_CM - r[1]) / 100]  # x0,y0,x1,y1 metres (y up)
+    # [수정 2026-12-05] 작업 지시 29 Q-6: E731 lambda 대입 → def
+    def rect(r):  # x0,y0,x1,y1 metres (y up)
+        return [r[0] / 100, (H_CM - r[3]) / 100, r[2] / 100,
+                (H_CM - r[1]) / 100]
     return {
         'width': W_CM / 100, 'height': H_CM / 100,
         'zones': {k: rect(v) for k, v in ZONES.items()},

@@ -18,3 +18,5 @@ CLAUDE.local.md
 .claude/hooks/
 # [수정 2026-11-18] T-30: 비밀번호가 든 로봇 등록부(실제 파일은 ~/.config/frybot/robots.yaml)
 src/frybot/frybot_bringup/config/robots.yaml
+# [수정 2026-12-02] graphify 분석 결과물(로컬에서 다시 만듦)
+graphify-out/
