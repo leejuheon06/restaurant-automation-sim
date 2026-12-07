@@ -203,7 +203,10 @@ def main() -> int:
         종료 코드.
     """
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--device', default='/dev/video0')
+    # [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 by-id 경로(예전
+    # /dev/video0 은 이 PC 의 내장 웹캠)
+    ap.add_argument('--device', default='/dev/v4l/by-id/'
+                    'usb-LKZC_USB_Camera_200901010001-video-index0')
     # [수정 2026-11-23] 작업 지시 18: ceiling_locator 가 녹화 중에 읽는 파일
     ap.add_argument('--latest', default='~/.frybot/ceiling/latest.jpg',
                     help="최신 원본 프레임 파일. '' 이면 쓰지 않음")

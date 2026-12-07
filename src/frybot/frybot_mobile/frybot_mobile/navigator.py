@@ -1,6 +1,9 @@
 """FrybotNavigator: builds the Nav2 stack of one FrybotMobile (shared by navigator.launch.py, robot.launch.py and the
 simulation bring-up)."""
+# [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 런치가 끝날 때 임시 폴더 삭제
+import atexit
 import os
+import shutil
 import tempfile
 
 from ament_index_python.packages import get_package_share_directory
@@ -8,6 +11,7 @@ from launch_ros.actions import Node
 
 # [수정 2026-11-20] 실측 지도의 도크(roadmap.json 의 docks)를 읽음
 from frybot_control.layout import map_docks
+
 # [수정 2026-11-26] 2단계 보완: 지도 단위 후진 도킹 설정(roadmap.json)
 from frybot_control.map_catalog import dock_backwards as map_dock_backwards
 
@@ -21,29 +25,41 @@ def params_file(rid, real, map_yaml='', measured=False):
     """Fill the placeholders of nav2_store.yaml for one robot and return the path of the result."""
     # 인자: rid 로봇 이름, real 실기기 여부(프레임 접두어·시계·지도 토픽),
     # map_yaml 지도 yaml(__MAP__), measured 실측 지도 여부(전역 inflation).
-    # 돌려주는 값: 임시 폴더에 쓴 <rid>_nav2.yaml 경로(지우지 않음)
+    # 돌려주는 값: 임시 폴더에 쓴 <rid>_nav2.yaml 경로. 폴더는 이 함수를
+    # 부른 프로세스(런치)가 끝날 때 지움
     share = get_package_share_directory('frybot_mobile')
-    body = open(os.path.join(share, 'config', 'nav2_store.yaml')).read()
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7b: open() 을 with 로 닫음
+    with open(os.path.join(share, 'config', 'nav2_store.yaml')) as stream:
+        body = stream.read()
     # 자리표시자 뜻은 nav2_store.yaml 머리말. 전역 inflation 은 실기기 +
     # 실측 지도만 0.07, 그 밖(시뮬 등)은 0.08
     for k, v in (('__NS__', rid), ('__FP__', '' if real else rid + '/'), ('__SIM__', 'false' if real else 'true'),
                  ('__BT__', os.path.join(share, 'config', 'segment_bt.xml')), ('__MAPTOPIC__', f'/{rid}/map' if real else '/map'), ('__MAP__', map_yaml),
                  ('__GLOBAL_INFLATION__', '0.07' if real and measured else '0.08')):
         body = body.replace(k, v)
-    path = os.path.join(tempfile.mkdtemp(prefix='frybot_nav2_'), rid + '_nav2.yaml')
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: 기동마다 만든 폴더가 로봇
+    # /tmp 에 쌓였음. Nav2 노드는 런치의 자식이라 런치가 살아 있는 동안
+    # 파일을 읽을 수 있고, 런치가 정상 종료(SIGINT 등)할 때 atexit 로 지움.
+    # SIGKILL 로 끝나면 남음
+    folder = tempfile.mkdtemp(prefix='frybot_nav2_')
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    path = os.path.join(folder, rid + '_nav2.yaml')
     # the nodes run in the robot's namespace, so the parameter file needs the namespace as its root key
-    open(path, 'w').write(rid + ':\n' + ''.join('  ' + ln if ln.strip() else ln for ln in body.splitlines(True)))
+    # [수정 2026-12-05] 작업 지시 29 11.5 B-7b: open() 을 with 로 닫음
+    with open(path, 'w') as stream:
+        stream.write(rid + ':\n' + ''.join(
+            '  ' + ln if ln.strip() else ln
+            for ln in body.splitlines(True)))
     return path
 
 
 # [수정 2026-11-18] P1: real 의 기본값(False, 시뮬)을 없애 부르는 쪽이 실기기/
 # 시뮬을 반드시 밝히게 함
-# [수정 2026-11-18] T-38: 실측 지도에는 도크가 없어(layout.docks() 가 빈
-# 값) docking_server 와 aruco_dock_detector 를 띄우지 않음(로봇당 프로세스
-# 2개 감소). 가상 매장 도면은 그대로 띄움
-# [수정 2026-11-20] map_id 인자 추가. 실측 지도라도 도크가 있으면
-# docking_server 를, 마커 도크가 있으면 aruco_dock_detector 도 띄움(서빙 팔
-# 시험의 D1_STOP 정밀 정차). 도크 없는 지도는 T-38 대로 띄우지 않음
+# [수정 2026-12-01] 작업 지시 24 C: 11-18(T-38)·11-20 두 겹을 하나로.
+# 도킹 노드: 가상 매장 도면은 docking_server·aruco_dock_detector 를 띄움.
+# 실측 지도(map_id 인자)는 도크가 있으면 docking_server 를, 마커 도크가
+# 있으면 aruco_dock_detector 도 띄우고(서빙 팔 시험의 D1_STOP 정밀 정차),
+# 도크가 없으면 띄우지 않음(T-38, 로봇당 프로세스 2개 감소)
 def navigator_nodes(rid, real, map_yaml='', measured=False, initial_pose=(),
                     map_id=''):
     """Launch actions of one robot's Nav2 stack (also used by the simulation).
@@ -67,7 +83,9 @@ def navigator_nodes(rid, real, map_yaml='', measured=False, initial_pose=(),
     """
     # 가상 매장 도면(measured=False)은 도킹 서버·마커 검출기를 모두 띄움
     docking, marker = not measured, not measured
-    if measured and map_id:
+    # [수정 2026-12-01] 작업 지시 24 mobile A-4 삭제: measured 인데 map_id 가 빈
+    # 분기(measured=True 를 넘기는 navigator.launch.py 가 늘 map_id 를 줌)
+    if measured:
         kinds = [d['kind'] for d in map_docks(map_id).values()]
         docking, marker = bool(kinds), 'marker' in kinds
     pfile = params_file(rid, real, map_yaml, measured=measured)
@@ -94,7 +112,7 @@ def navigator_nodes(rid, real, map_yaml='', measured=False, initial_pose=(),
     dock_common = dict(common)
     # [수정 2026-11-26] 2단계 보완: 지도의 "dock_backwards"(없으면 true)가
     # true 일 때만 덮어씀. false 인 지도(v04·v05)는 예전처럼 전진
-    if measured and (map_dock_backwards(map_id) if map_id else True):
+    if measured and map_dock_backwards(map_id):
         dock_common['parameters'] = [pfile, {'dock_backwards': True}]
     dock_nodes = [
         Node(package='opennav_docking', executable='opennav_docking',
@@ -132,3 +150,21 @@ def navigator_nodes(rid, real, map_yaml='', measured=False, initial_pose=(),
                                                               'bond_timeout': 0.0, 'node_names': LOC_NODES}]),
         ] + nodes
     return nodes
+
+
+# [수정 2026-12-01] 작업 지시 24 mobile B-3: robot.launch.py 와 sim.launch.py 에
+# 두 벌 있던 서빙 팔 대역 노드 정의를 한 곳에
+def serving_arm_sim_node(rid: str) -> Node:
+    """로봇 하나의 서빙 팔 대역(serving_arm_sim) 노드.
+
+    /<rid>/serving_arm/arm_job 을 받아 시간만 지나면 성공을 돌려줍니다.
+
+    Args:
+        rid: 로봇 id(네임스페이스).
+
+    Returns:
+        launch_ros Node.
+    """
+    return Node(package='frybot_mobile', executable='serving_arm_sim',
+                name='serving_arm_sim', namespace=rid, output='screen',
+                parameters=[{'robot_id': rid}])

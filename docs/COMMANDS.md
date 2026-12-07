@@ -143,7 +143,7 @@ robots:
 
 ### 천장 카메라 위치 판정 준비 (2026-11-23, 실기기 확인 필요)
 
-로봇 자동 위치 추정이 모호할 때(대칭 자리) 관제 PC의 천장 카메라로 후보를 고릅니다(`ceiling_locator`, `real.launch.py`에서 기본으로 뜸). 카메라는 맵 전체가 보이는 지금 자리(`/dev/video0`)를 그대로 씁니다. 판정 근거와 한계는 TROUBLESHOOTING T-55에 있습니다.
+로봇 자동 위치 추정이 모호할 때(대칭 자리) 관제 PC의 천장 카메라로 후보를 고릅니다(`ceiling_locator`, `real.launch.py`에서 기본으로 뜸). 카메라는 맵 전체가 보이는 지금 자리의 천장 USB 카메라를 씁니다. 기본 장치는 `/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0`입니다(2026-12-01 작업 지시 24 F5: 이 PC는 `/dev/video0`·`video1`이 내장 웹캠이고 천장 카메라는 꽂는 순서에 따라 번호가 바뀜). 판정 근거와 한계는 TROUBLESHOOTING T-55에 있습니다.
 
 | 하려는 것 | 명령 |
 |---|---|
@@ -184,6 +184,65 @@ robots:
 5. 임무: `ros2 service call /fms/submit_task frybot_interfaces/srv/SubmitTask "{task_type: 'SERVE', table_id: 1, menu: 'FRIED'}"`
 6. 결과: `grep -E "TASK_|ARM_" runs/<run_id>/events.csv`, pinky1 로그의 `docked at D1_STOP` 줄(남은 거리·옆 오차·방향 오차)
 7. 비상 정지는 3장의 `ESTOP`. 구현상 팔 작업 중이면 팔 쪽 목표를 취소해 정지를 요청합니다. 실제 팔의 정지 여부·응답 시간은 실기기 시험에서 확인해야 합니다.
+
+### 관제 → Master → 조리 팔 (작업 지시 20, 2026-12-01, 실기기 확인 필요)
+
+배포(로봇·팔은 움직이지 않음, 팔 구동부와 로봇 스택이 꺼진 상태에서):
+
+```bash
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml --all --check
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml --all --deploy
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml jetcobot1 jetcobot2 jetcobot3 --deploy
+```
+
+팔 Pi 배포는 등록부 `role`별 패키지만 복사·빌드합니다(서빙 팔 `frybot_interfaces`·`frybot_mobile`, 조리 팔 `frybot_interfaces`·`frybot_arm`, 약 1분).
+
+현장 기동 명령 출력(관제 PC, 실기기 도메인에서. 실행하지 않고 출력만):
+
+```bash
+export ROS_DOMAIN_ID=73
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml jetcobot1 --arm-command --mount pinky1
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml jetcobot2 --arm-command --cook-arm cook_arm_b
+ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml jetcobot3 --arm-command --cook-arm cook_arm_a
+```
+
+출력된 한 줄을 각 팔 Pi(`ssh jetcobot@<주소>`)에서 사용자가 직접 실행합니다(팔이 움직임). 조리 팔은 자기 안과 관제 PC만 탐색합니다(`ROS_STATIC_PEERS=<관제 PC>`).
+
+관제 PC(Master Controller 포함):
+
+```bash
+export ROS_DOMAIN_ID=73
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v06b robots_file:=$HOME/.config/frybot/robots_509.yaml rviz:=false cooking:=true run_id:=YYYYMMDD_NN_real_cook_link
+# 다른 터미널: 볶음밥 접수
+ros2 service call /fms/submit_task frybot_interfaces/srv/SubmitTask "{task_type: COOK, menu: FRIED_RICE, table_id: 1}"
+```
+
+기대 순서(`events.csv` 의 `COOK_STEP`): `cook_arm_b` STIR_FRY → `cook_cell` STIR_ASSIST → `cook_arm_b` STIR_FRY → `cook_cell` PLATE → `cook_cell` PLACE_HANDOFF → `COOK_READY`. 한 팔이 없거나 끊기면 셀 작업이 `ARM_OFFLINE`으로 끝나고 COOK은 보류(`SUSPENDED`) + 관리자 알람.
+
+### 실기기 매장 흐름: 접수 → 볶음밥 주문 → 서빙 → 회수 (작업 지시 21, 2026-12-01, 실기기 확인 필요)
+
+시작 위치: pinky1 H1, pinky2 H2, pinky3 H3(충전소, 후진 도킹). 입구(안내 시작) B5, 음식 받는 곳·퇴식구 D1_STOP. 서빙·회수는 pinky1(등록부 mount, jetcobot1 은 바닥).
+
+1. 팔 3대: 위 '관제 → Master → 조리 팔' 절의 출력 명령을 각 팔 Pi 에서 실행(jetcobot1 서빙 팔, jetcobot2 cook_arm_b, jetcobot3 cook_arm_a).
+2. 관제 PC:
+
+```bash
+export ROS_DOMAIN_ID=73
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v06b robots_file:=$HOME/.config/frybot/robots_509.yaml rviz:=false store:=true guest_track_required:=false run_id:=YYYYMMDD_NN_real_store_flow
+```
+
+3. 화면(관제 PC 브라우저): 관리자 http://localhost:8080/admin , 접수 http://localhost:8080/reception , 테이블 http://localhost:8080/table?id=N (관리자 명령은 관제 PC 에서만, 접수·주문·이용 종료는 다른 기기에서도 됨).
+4. 순서와 기대 이벤트(`runs/<run_id>/events.csv`):
+
+| 누를 것 | 기대 이벤트 |
+| --- | --- |
+| 접수 화면에서 인원 선택 | `CHECKIN`(배정 테이블) → `TASK_ASSIGN`(GUIDE) → B5 도착 `EVT_AT_START` → 테이블 정지 노드로 후진 안내 → `SEATED`(안내 도착, 테이블은 착석 확인 대기) |
+| 손님이 앉음(자리 점유 카메라 3초) 또는 관리자 화면 테이블 카드 "착석 확인" | `SEAT_CONFIRMED`(`OCCUPANCY` 또는 `ADMIN`) → 테이블 `IN_USE`, 테이블 화면에 메뉴. 확인 전 주문은 `ORDER_REJECT`(2026-12-05, T-102) |
+| 테이블 화면(배정 번호)에서 볶음밥 1 → 주문 | `ORDER` → `COOK_STEP`(cook_arm_b STIR_FRY, cook_cell STIR_ASSIST, cook_arm_b STIR_FRY, cook_cell PLATE, cook_cell PLACE_HANDOFF) → `COOK_READY` |
+| (자동) 서빙 | `TASK_ASSIGN`(SERVE, pinky1) → D1_STOP `ARM_START` LOAD → `EVT_LOADED` → 테이블 `ARM_START` UNLOAD → `EVT_DELIVERED` → `RETURN_HOME` |
+| 테이블 화면에서 이용 종료 | `END_USE` → `TASK_ASSIGN`(COLLECT, pinky1) → 테이블 `ARM_START` COLLECT_DISHES → `EVT_COLLECTED` → D1_STOP `ARM_START` RETURN_DISHES → `EVT_RETURNED` → `TABLE_AVAILABLE` |
+
+5. 막혔을 때: 관리자 화면 알람(보류 임무 사유, 임무 요청 거절 `TASK_REJECTED`), `events.csv` 의 `TASK_SUSPEND`·`TASK_REJECT`·`ROUTE_FAIL`·`PLAN_FAIL`·`ARM_DONE`(result FAIL, reason NO_POSE·ARM_OFFLINE), 관제 런치 터미널의 `[pinkyN]` 로봇 로그(`could not fold the arm`, `NAV2_FAILED`), Master 로그(`sub-goal`·`sub-result`), 팔 Pi 터미널.
 
 ### 이동 없이 상태·부하를 관찰할 때
 
@@ -277,6 +336,39 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{"command":"RESUME","tar
 
 C6-B에서 개별 비상 정지 시 odom 정지까지 0.34~0.41초가 측정됐습니다. 이는 당시 조건의 실측이며 모든 조건의 정지 시간을 보장하는 값은 아닙니다.
 
+<!-- [수정 2026-12-05] 작업 지시 32 R05-05~07: 전체 비상 정지 뒤 조리 재개 절차 -->
+전체 비상 정지와 조리 재개(2026-12-05 T-96·T-97, 실기기 확인 필요). 관리자 화면 머리줄의 **전체 비상 정지**·**전체 재개** 버튼과 같습니다.
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' -d '{"command":"ESTOP","target":"ALL","arg":"admin"}' http://localhost:8080/api/admin/operations
+curl -s -X POST -H 'Content-Type: application/json' -d '{"command":"RESUME","target":"ALL"}' http://localhost:8080/api/admin/operations
+# 현장 확인 뒤 조리 임무 하나를 멈춘 공정부터 다시(또는 CANCEL_TASK)
+curl -s -X POST -H 'Content-Type: application/json' -d '{"command":"RETRY_TASK","target":"C0001"}' http://localhost:8080/api/admin/operations
+```
+
+1. 전체 재개는 그 전체 정지가 세운 로봇만 풀고 로봇 임무만 이어 갑니다. 조리는 자동으로 다시 시작하지 않고 보류(`E_STOP`)로 남으며, 응답에 "조리 보류 유지 N건(확인 뒤 RETRY_TASK: <임무> <멈춘 공정>)"이 붙습니다. 관리자 화면 알람은 "조리 임무 <임무> 중단 (멈춘 공정 <공정>) — 팔 자세·주걱·접시 확인 뒤 재시도(RETRY_TASK) 또는 취소"입니다. 보류된 조리가 잡은 팔·웍·받는 곳 칸은 그대로 잡혀 있어 다른 조리가 그 팔을 쓰지 않습니다.
+2. 조리 임무를 재시도하기 전에 현장에서 확인·정리합니다.
+   - 두 팔이 서로·웍과 닿아 있지 않은지. 젓기(`STIR_ASSIST`)에서 멈췄으면 오른팔이 주걱을 쥔 채 웍 안에 있을 수 있음. 재시도하면 젓기를 처음(`grab`)부터 다시 보내고, 첫 동작에서 그리퍼를 열어 주걱을 그 자리에 놓은 뒤 시작 자세로 직선 이동하므로(두 팔·웍 간섭 검사 없음), 재시도 전에 주걱을 손으로 빼 거치대에 두고 오른팔이 웍 밖에 있는지 봄
+   - 담기·내놓기(`PLATE`·`PLACE_HANDOFF`)에서 멈췄으면 접시가 어디 있는지 보고, 받는 곳에 반쯤 놓인 접시는 치우거나 바로 놓음(재시도하면 그 공정을 다시 함). 정지 중 그 공정이 끝났다는 결과가 왔으면 재시도는 다음 공정부터이고, 마지막 공정(내놓기)이 끝난 경우는 팔이 움직이지 않고 조리 완료(READY)만 냄
+   - 웍 안 음식 상태. 버릴 것이면 재시도 대신 `CANCEL_TASK`(내놓기를 보낸 뒤 취소하면 받는 곳 칸은 비우지 않으므로 접시를 치운 뒤 관리자가 확인)
+3. 재시도가 "팔 정지 결과 대기 중"으로 거절되면 팔 작업의 정지 결과가 아직 오지 않은 것입니다. 결과가 오거나 전체 정지 후 10초(`COOK_CANCEL_WAIT`)가 지나면 받습니다. 10초가 지나도록 결과가 없었으면 기록에 `COOK_STOP_WAIT`이 남으니 팔 구동부·Master 가 살아 있는지 먼저 봅니다.
+4. 전체 정지 중에는 개별 `RESUME`·`RETRY_TASK`가 "전체 정지 중: 전체 재개(RESUME ALL)를 먼저 하세요."로 거절됩니다.
+
+<!-- [수정 2026-12-05] 작업 지시 35 B·C: 관리자 화면 버튼과 조리 팔 대기 자세 복귀 -->
+관리자 화면에서는 통합 관제의 대상 목록에서 **튀김 로봇팔**·**웍 로봇팔**을 고르면, 보류된 조리의 사유·멈춘 공정과 **재시도**·**취소** 버튼이 상세에 나옵니다(2026-12-05 작업 지시 35, 확인 대화상자 뒤 전송, 거절 문구는 화면 위 알림).
+
+조리 팔 대기 자세 복귀(`ARM_RECOVER`, 2026-12-05 작업 지시 35, 실기기 확인 필요). 팔이 공정 중간 자세에 멈춰 있을 때 기본 자세(`base`)로 되돌립니다. 관리자 화면 조리 팔 상세의 **대기 자세로**(그 팔)·**두 팔 대기 자세로**(`ALL`)와 같습니다.
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' -d '{"command":"ARM_RECOVER","target":"ALL","arg":"admin"}' http://localhost:8080/api/admin/operations
+```
+
+1. 먼저 손으로 확인·정리합니다: 오른팔이 쥔 주걱은 빼 둡니다(복귀는 그리퍼를 먼저 열어 쥔 것이 그 자리에 떨어짐), 받는 곳·웍 위 접시를 치우고 팔 주변에 사람·물건이 없는지 봅니다.
+2. 복귀는 지금 자세에서 기본 자세로 관절을 곧게(속도 20) 움직이며, 두 팔끼리·웍과의 간섭은 검사하지 않습니다. 2026-12-05 실기기에서 사람이 두 번 손으로 기본 자세로 되돌렸을 때는 닿지 않았지만, 이 명령의 실물 동작은 아직 확인하지 않았습니다. 간섭이 걱정되면 `ALL` 대신 한 팔씩 보냅니다.
+3. `ALL`은 오른팔(`cook_arm_a`)이 끝난 뒤 웍 팔(`cook_arm_b`)을 보냅니다. 앞 팔이 실패하면 뒤 팔은 보내지 않습니다(`SKIPPED`). 결과는 관리자 화면 "대기 자세 복귀" 줄과 기록 `ARM_RECOVER`.
+4. 거절: 팔이 작업 중, 그 팔을 잡은 조리가 진행 중(`IN_PROGRESS`), 전체 정지 중(전체 재개 먼저), 이미 복귀 중. 보류된 조리는 받으며, 복귀 뒤에도 보류 그대로입니다(그 사이 `RETRY_TASK`는 "조리 팔 복귀 중"으로 거절). 이어서 할지 버릴지는 위 2번처럼 확인한 뒤 `RETRY_TASK` 또는 `CANCEL_TASK`.
+5. 복귀 중에도 정지 목록·생존 신호 끊김·`ESTOP ALL`로 팔은 그 자리에 섭니다.
+
 | 확인할 것 | 명령 |
 |---|---|
 | 관제 상태(JSON) | `curl -s http://localhost:8080/api/state` |
@@ -315,6 +407,74 @@ ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v001
 - 자세를 직접 움직이는 방식이라 Nav2·라이다·AMCL을 거치지 않고, 소요 시간이 실기기와 다릅니다.
 - 다른 지도: `map_id:=test_map_v002`
 
+<!-- [수정 2026-12-01] v06b 실측 지도 매장 시뮬 -->
+### 실측 지도 매장 시뮬 (`test_map_v06b`, 2026-12-01)
+
+실기기와 같은 지도·로드맵·출발 위치(H1~H3)에서 접수 → 안내 → 주문 → 조리 → 서빙 → 이용 종료 → 식기 회수(D1_STOP 반납)까지 돌립니다. 지도의 `roadmap.json` 에 `store` 키가 있으면 매장 기능이 켜집니다.
+
+```bash
+# 터미널 1
+ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v06b run_id:=<실행 이름> scenario_name:=demo
+# 터미널 2
+ros2 run frybot_sim scenario --scenario demo
+ros2 run frybot_control analyze_run runs/<실행 이름>
+# 끝나면 실행 폴더를 archive/sim_runs_<날짜>/ 로 옮김
+```
+
+- 화면: 관리자 http://localhost:8080/admin (실측 지도 위에 테이블·조리 팔·손님), 손님 시뮬레이터 http://localhost:8090, 접수 http://localhost:8080/reception, 테이블 http://localhost:8080/table?id=1
+- 테이블 배치는 가정입니다. 좌석 구역은 v06b pgm 의 장애물 사각형이고, 테이블 번호는 `proto` 를 180도 돌린 배치입니다. 정지 노드: T1 B2, T2 A2, T3 A2·B2, T4 A4·B4, T5 B4, T6 A4.
+- 음식 받는 곳(튀김·웍)과 퇴식구는 모두 `D1_STOP` 입니다.
+- 예전 구성(노드 간 이동만): `store:=false`
+- 실기기(`real.launch.py`)에서는 켜지지 않습니다(`store_ops`·`cooking` 기본 거짓).
+
+<!-- [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유 기반 안내 -->
+### 자리 점유 기반 안내 (`occupancy_guide`, 2026-12-05, 실기기 확인 필요)
+
+자리 점유 카메라의 테이블 착석 인원(`TABLE_OCCUPANCY`)을 접수 배정에 씁니다. 자리 점유 카메라는 로봇 위치 판정 카메라(`ceiling_locator`, LKZC)와 다른 별도 USB 카메라 Logitech C920 입니다(준비는 아래 "자리 점유 카메라 준비"). 켜면 사람 있는 테이블은 배정하지 않고, 사람 없음이 확인된 테이블을 먼저, 관측이 없거나 오래된(`occupancy_valid_sec` 초과) 테이블은 그다음에 고릅니다. 배정 뒤 손님을 만나기 전(ASSIGNED)에 그 테이블에 3초(`occupancy_hold_sec`) 넘게 사람이 있으면 다른 빈 테이블로 바꾸고(`GUIDE_RETABLE`), 바꿀 곳이 없거나 이미 안내 중이면 관리자 알람(`GUIDE_TABLE_OCCUPIED`)만 냅니다.
+
+```bash
+# 시뮬(v07, 세 대): 대역 AI 서버가 1초마다 테이블별 인원을 보냄(앉은 손님 수)
+ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v07 occupancy_guide:=true run_id:=<실행 이름>
+# 사람 있음 주입: 파일의 {"테이블 번호": 더할 인원}을 매 프레임 다시 읽음
+echo '{"1": 2}' > /tmp/occ_extra.json
+ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v07 occupancy_guide:=true occupancy_extra:=/tmp/occ_extra.json
+# 시뮬 + 실물 카메라(대역 ai_server 의 자리 점유 송신은 끔, 작업 지시 33)
+ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v07 occupancy_guide:=true sim_occupancy:=false occupancy_camera:=true
+# 실기기(관제 PC): 실물 카메라 occupancy_cam 이 아래 형식으로 :8100 에 보냄
+ros2 launch frybot_bringup real.launch.py map_id:=test_map_v07 store:=true occupancy_guide:=true occupancy_camera:=true ...
+curl -X POST http://127.0.0.1:8100/ai/result -H 'Content-Type: application/json' \
+  -d '{"kind":"TABLE_OCCUPANCY","table_id":1,"seats":4,"occupied_seats":2}'
+```
+
+- 기록: `CHECKIN` 사유에 `occupancy=empty`/`occupancy=unknown`, 거절 사유 `occupied`(사람 없는 빈 테이블 없음)/`no_table`, `GUIDE_RETABLE`(REQUESTED → CONFIRMED 또는 FAIL), `TABLE_OCCUPIED_UNASSIGNED`(배정 안 된 테이블에 사람, 상태는 그대로), `OCCUPANCY_LOST`(3 × 유효 시간 넘게 관측 없음)·`OCCUPANCY_RESTORED`- 관리자 화면 테이블 카드에 "자리 점유 카메라: 사람 없음 / 사람 N명 / 모름"과 "사람 있음(미배정)" 표시
+- `occupancy_unknown_ok`(central_control 노드 파라미터, 기본 true)를 false 로 주면 관측 없는 테이블도 배정하지 않음
+- `occupancy_gate`(식기 회수·테이블 비우기 전 확인)는 이것과 따로 켭니다
+- 이용 종료(빈자리) 판정도 같은 관측으로 합니다(2026-12-05, 의자 QR `SEAT_QR` 삭제). 스위치와 무관하게 관측이 오면, 이용 중 테이블에 착석 5초 뒤부터 사람 없음이 `vacant_sec`(기본 8초) 이어지면 이용 종료(출처 `OCCUPANCY`, 예전 기록은 `QR`). 관측이 끊기면 판정을 거두고, 송신이 없는 실기기는 화면·관리자 `END_USE` 로 끝냅니다
+- 실기기에서 `occupancy_camera:=true`를 주면 이 자동 종료(`vacant_sec`)가 처음 켜집니다. 카메라가 앉은 손님을 잠깐 놓치면 이용 중 테이블이 끝나고, 주문 전이면 다음 손님에게 배정될 수 있습니다(R05-11, 결정 보류). 첫 시험에서는 이용 중 테이블에 `END_USE`(출처 `OCCUPANCY`)가 뜻하지 않게 나오는지 `events.csv`와 판정 기록(`--log-csv`)으로 봅니다
+- 경량 시뮬 손님은 실물 카메라에 보이지 않으므로, 실물 카메라로 시뮬을 돌리면 착석 약 13초 뒤 '사람 없음'으로 이용 종료됩니다(작업 지시 33 실행 46에서 확인, 정상 동작)
+
+### 자리 점유 카메라 준비 (`occupancy_cam`, 2026-12-05 작업 지시 33, 실기기 확인 필요)
+
+C920(`/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0`)의 영상을 빈 매장 기준 화면과 비교해 의자 구역마다 바뀐 화소를 세고, 테이블별 사람 수(사람 있는 의자 수)를 1초마다 `TABLE_OCCUPANCY`로 보냅니다. 접시는 의자 구역이 아니라 테이블 상판에 놓이므로 세지 않습니다. 있음은 1초, 없음은 2초 이어져야 바뀝니다. 기준 화면은 빈 테이블 구역과 구역 밖에서만 천천히 밝기를 따라갑니다(앉아 있는 손님이 기준에 스며들지 않게). 파일은 `~/.frybot/occupancy/`(`reference.png`, `zones.yaml`)에 둡니다.
+
+```bash
+# 1) 테이블·의자를 모두 비우고(사람·인형·로봇 없음) 기준 화면을 찍음. 구역 파일이 없으면 패키지 기본 구역을 복사
+ros2 run frybot_ai occupancy_cam ref            # 기존 기준 화면을 바꾸려면 --force
+# 2) 구역 확인 그림(~/.frybot/occupancy/zones_check.png): 의자 구역 초록, 접시 영역 빨강
+ros2 run frybot_ai occupancy_cam draw
+# 3) 지금 화면 판정을 한 번 출력(인형을 앉혀 보고 확인)
+ros2 run frybot_ai occupancy_cam check --out /tmp/occ_check.png
+# 4) 보내지 않고 판정만 기록(테이블별 있음·없음, 의자별 화소)
+ros2 run frybot_ai occupancy_cam run --dry-run --duration 300 --log-csv <실행 폴더>/occupancy_log.csv
+# 5) 판정 화면 창(녹화용): 노트북 모니터(eDP-1, x 1920부터) 오른쪽 위에 960x540
+ros2 run frybot_ai occupancy_cam run --show --show-geometry 960x540+2880+0
+```
+
+- 카메라를 움직였거나 매장 배치(테이블·의자·벽)를 바꿨으면 1)을 `--force`로 다시 하고, 구역이 어긋나면 `~/.frybot/occupancy/zones.yaml`의 의자 다각형(1920×1080 화소 좌표)을 고친 뒤 2)·3)으로 확인합니다. 구역 밖 화면이 15 % 넘게 바뀌면 판정하지 않고 보내지 않습니다(카메라가 밀렸다는 표시).
+- 장치 이름에 `C920`이 없으면(천장 카메라 LKZC, 내장 웹캠) 열지 않습니다. 천장 카메라는 주행 녹화(`cam_record.py`)용이고 이 카메라는 판정 전용입니다.
+- 보내지 않는 경우: 기준 화면·구역 파일 없음, 장치 없음·이름 다름, 프레임 1초 넘게 끊김, 화면 크기 다름, 구역 밖 큰 변화. 관제는 `occupancy_valid_sec`(5초) 뒤 '모름'으로 봅니다.
+- 2번 테이블은 화면 왼쪽 아래 끝에 걸려 앞쪽 의자 일부만 보입니다. 앞쪽 의자에 앉은 사람은 의자 등받이에 가려 테이블 쪽 틈만 보고 판정하므로, 2·3·6번 앞쪽 의자와 인형을 앉혀 보지 못한 의자는 실기기 확인 필요입니다. 로봇이 의자 구역을 지나가면 사람으로 셀 수 있습니다(있음은 1초 이어져야 하므로 지나가는 로봇은 대부분 거르지만 의자 옆에 서 있는 로봇은 확인 필요).
+
 <!-- [수정 2026-11-20] 실측 지도 서빙 시험(test_map_v04) -->
 ### 실측 지도 서빙 시험 (`test_map_v04`, 2026-11-20)
 
@@ -328,7 +488,7 @@ ros2 service call /fms/submit_task frybot_interfaces/srv/SubmitTask "{task_type:
 grep -E "TASK_|ARM_" runs/<run_id>/events.csv
 ```
 
-- 서빙 팔 전달을 시험하려면 런치에 `serving_arm:=real`을 붙이고 `/pinky1/serving_arm/arm_job` 액션 서버(가짜 서버 또는 실물 `serving_arm_driver`)를 띄웁니다. 서버가 없으면 LOAD가 `ARM_OFFLINE`으로 끝나고 임무가 `SUSPENDED`가 됩니다.
+- 서빙 팔 전달을 시험하려면 런치에 `serving_arm:=real`을 붙이고 `/pinky1/serving_arm/arm_job` 액션 서버(가짜 서버 또는 실물 `serving_arm_driver`)를 띄웁니다. 가짜 서버는 대역 노드를 그대로 쓸 수 있습니다: `ros2 run frybot_mobile serving_arm_sim --ros-args -p robot_id:=pinky1`(2026-12-01). `serving_arm`을 비우면 런치가 로봇마다 이 대역을 띄웁니다. 서버가 없으면 LOAD가 `ARM_OFFLINE`으로 끝나고 임무가 `SUSPENDED`가 됩니다.
 - 팔 작업 중 비상 정지: `ros2 service call /fms/command frybot_interfaces/srv/FleetCommand "{command: 'ESTOP', target: 'pinky1', arg: ''}"`. 팔 쪽 목표가 취소됩니다.
 - 경량 시뮬은 자세를 직접 움직여 도킹 단계를 실제로 거치지 않습니다. 실기기 도킹은 확인 필요입니다.
 
@@ -382,8 +542,12 @@ ros2 launch frybot_arm cooking.launch.py
 | `undercooked_prob` | `0.25` | 덜 익음 판정 확률 |
 | `gui` | `true` | Gazebo 화면 (`gazebo.launch.py`) |
 | `drive` | `nav2` | `cmd_vel`이면 코스트맵 없는 직선 주행 (`gazebo.launch.py`, 비교용) |
-| `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 (`sim.launch.py`, 2026-11-20) |
+| `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`의 구동부로 넘김 (`sim.launch.py`, 2026-11-20). 비우면 로봇마다 대역 `serving_arm_sim`을 띄움(2026-12-01, `gazebo.launch.py`에도 같은 인자) |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표). 비우면 모든 로봇 (`sim.launch.py`, 2026-11-20, T-47) |
+| `occupancy_guide`, `occupancy_gate`, `occupancy_valid_sec` | `false`, `false`, `5.0` | 자리 점유를 접수 배정에 씀 / 식기 회수·비우기 전에 확인 / 관측 유효 시간(초). `real.launch.py`에도 같은 인자 (2026-12-05) |
+| `occupancy_extra` | 없음 | 대역 AI 서버가 매 프레임 읽어 착석 인원에 더할 JSON 파일(`{"1": 2}`, 주입 시험용, `sim.launch.py`) |
+| `sim_occupancy` | `true` | `false`면 대역 AI 서버가 `TABLE_OCCUPANCY`를 보내지 않음(실물 카메라와 함께 쓸 때, 2026-12-05 작업 지시 33) |
+| `occupancy_camera`, `occupancy_device`, `occupancy_show`, `occupancy_show_geometry` | `false`, C920 by-id, `false`, `960x540+0+0` | 실물 자리 점유 카메라 `occupancy_cam`을 띄움 / 장치 / 판정 화면 창 / 창 크기·위치(위 "자리 점유 카메라 준비") |
 
 ## 5. 결과 확인
 
@@ -414,9 +578,11 @@ ros2 launch frybot_arm cooking.launch.py
 - 멈추기: 미리보기 창에서 `q`, 또는 터미널에서 Ctrl-C. 어느 쪽이든 파일을 정상으로 닫습니다.
 - 저장 파일: `runs/<run_id>/camera_HHMMSS.mp4`(기본 1280×720, 30 fps, 영상 왼쪽 위에 시각 표시)와 `camera_HHMMSS_frames.csv`(프레임 번호, unix 초). 시각은 `events.csv`의 `timestamp`와 같은 기준이라 이벤트 시각으로 프레임을 찾을 수 있습니다.
 - `latest`는 `runs/`에서 가장 최근에 바뀐 폴더입니다. 런치가 실행 폴더를 만든 뒤에 시작합니다.
-- 기본 장치는 `/dev/video0`입니다(`--device`로 바꿈). 카메라 하나에 `/dev/video0`, `/dev/video1` 두 개가 잡히는데, `video1`은 메타데이터용이라 영상이 나오지 않습니다. 다른 프로그램이 카메라를 쓰고 있으면 열리지 않습니다.
+- 기본 장치는 천장 USB 카메라의 by-id 경로(`/dev/v4l/by-id/usb-LKZC_USB_Camera_200901010001-video-index0`)입니다(`--device`로 바꿈, 2026-12-01 작업 지시 24 F5). 내장 웹캠(이름 `HD Webcam`)을 주면 열지 않고 오류를 냅니다. 카메라 하나에 장치가 두 개 잡히는데, 둘째는 메타데이터용이라 영상이 나오지 않습니다. 다른 프로그램이 카메라를 쓰고 있으면 열리지 않습니다.
 - 그 밖의 인자: `--width`, `--height`, `--fps`, `--no-stamp`(시각 표시 안 함), `--runs-dir`.
 - 720p 기준 1분에 약 80 MB입니다. `runs/`는 git에서 제외되어 있습니다.
+<!-- [수정 2026-12-05] 작업 지시 33 추가: 화면 녹화의 두 모니터 전체 -->
+- 관리자 화면 녹화는 `python3 scripts/screen_record.py --run-id <run_id>`(기본 노트북 모니터 eDP-1)입니다. `--monitor all`은 연결된 모니터 전체(지금 PC HDMI-1-0 + eDP-1 = 3840×1080)를 찍습니다. 10초 시험(실행 45)에서 한 모니터는 실제 10.7 fps·10초 약 4.9 MB, 두 모니터는 6.4~6.8 fps·10초 약 4~7 MB였습니다(설정 15 fps보다 낮음, 화면 잡기 속도 한계).
 <!-- [수정 2026-11-23] T-55: 천장 카메라 판정과 장치 공유 -->
 - 녹화하는 동안 0.5초마다 원본 프레임을 `~/.frybot/ceiling/latest.jpg`에 남깁니다. 녹화가 카메라를 잡고 있어도 관제의 `ceiling_locator`가 이 파일(2초 안의 것)로 판정합니다. `--latest ''`로 끄면 녹화 중에는 `CAMERA_BUSY`로 답합니다.
 
@@ -443,9 +609,20 @@ ros2 launch frybot_arm cooking.launch.py
 | 지도를 고친 뒤 PC에 반영 | `colcon build --symlink-install --packages-select frybot_control frybot_web` |
 | 지도를 로봇에 반영 | `ros2 run frybot_bringup robot_remote --all --deploy` |
 
-- 지도 폴더는 `src/frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`).
+- 지도 폴더는 `src/frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`, `test_map_v07`).
 <!-- [수정 2026-11-26] test_map_v06 과 roadmap.json 의 dock_backwards -->
 - `test_map_v06`(2026-11-26): 바뀐 매장을 pinky1 SLAM 매핑으로 만든 지도. 조리대 도크 `D1_STOP`, 충전소 `H1`~`H3`(홈·대기), 테이블 1 정지 노드 `B2`. 도크는 모두 후진(`"dock_backwards": true`). 경량 시뮬: `ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v06 robots:=2 serving_robots:=pinky1 rviz:=false`.
+<!-- [수정 2026-11-28] T-61: test_map_v06b 추가 -->
+- `test_map_v06b`(2026-11-28, T-61): `test_map_v06` 을 모양·좌표 그대로 1 cm 칸으로 쪼갠 지도(노드·도크·stations 같음). Nav2 AMCL 의 반 칸 치우침(5 cm 칸 → 2.5 cm)을 0.5 cm 로 줄이려는 것이며, 같은 날 `nav2_store.yaml` 의 AMCL `sigma_hit: 0.05`(이전: 기본 0.2)와 함께 씀.
+  - 실기기(2026-11-28 확인 방식): 로봇 `ros2 run frybot_bringup robot_remote pinky1 --map-id test_map_v06b --arg guest_track_required:=false --arg 'initial_pose:=1.681 -0.036 3.14159'`(pinky3 은 `1.681 0.439 3.14159`, pinky2 는 `1.681 0.2015 3.14159`), 관제 `ros2 launch frybot_bringup real.launch.py map_id:=test_map_v06b robots:=pinky1,pinky3 remote:=false serving_robots:=pinky1 rviz:=true run_id:=<실행 이름>`(`export ROS_DOMAIN_ID=73`, `ROS_STATIC_PEERS` 에 로봇·팔 주소). 새 map_id 라 로봇에 저장 자세가 없으므로 첫 기동은 `initial_pose`(또는 `poses:=`)로 줌.
+  - 되돌리기: `map_id:=test_map_v06` 으로 띄우고 `nav2_store.yaml` 의 `sigma_hit` 줄을 지운 뒤 `robot_remote --all --deploy`.
+  - 1 cm 지도라 AMCL 기동(지도 수신)이 2~3 s 늘어남. 2026-11-28 pinky1 첫 기동에서 AMCL lifecycle 실패 1회("Failed to change state for node: amcl")가 있었고 그 로봇만 `robot_remote <로봇> --stop` 뒤 다시 띄워 정상(TROUBLESHOOTING T-61). 실기기 확인 필요.
+<!-- [수정 2026-12-04] 작업 지시 25 추가 1·2: test_map_v07 추가 -->
+<!-- [수정 2026-12-05] 작업 지시 27: D1_STOP·D1_IN 을 v06b 자리로 되돌리고 test_map_v07b 삭제 -->
+- `test_map_v07`(2026-12-03, 2026-12-05 실기기 실험 지도): `test_map_v06b` 에서 조리대 쪽(−x) 벽만 10 cm 바깥으로 옮긴 1 cm 지도(통로 1.900 → 2.000 m, 원점 x −0.301). 노드·도크·stations·store 테이블은 v06b 와 같아 벽–`D1_STOP` 지도 거리가 21.5 cm(v06b 11.5 cm). 12-04 에 `D1_STOP`·`D1_IN` 을 벽 쪽으로 옮겼다가 12-05 사용자 결정으로 v06b 자리로 되돌림. 로봇에 v07 저장 자세가 없으므로 `poses:=` 를 줌. 실기기 확인 필요.
+  - 배포(로봇 3대, 팔 Pi 3대): `ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml --all --deploy`, `ros2 run frybot_bringup robot_remote --robots-file ~/.config/frybot/robots_509.yaml jetcobot1 jetcobot2 jetcobot3 --deploy`
+  - 관제(매장 흐름): `export ROS_DOMAIN_ID=73` 후 `ros2 launch frybot_bringup real.launch.py map_id:=test_map_v07 robots_file:=$HOME/.config/frybot/robots_509.yaml rviz:=false store:=true guest_track_required:=false poses:=pinky1:H1,pinky2:H2,pinky3:H3 run_id:=YYYYMMDD_NN_real_store_flow_v07`
+  - 경량 시뮬: `ros2 launch frybot_bringup sim.launch.py map_id:=test_map_v07 run_id:=<실행 이름> scenario_name:=demo`
 - `roadmap.json`의 `"dock_backwards"`: 그 지도의 도크에 뒤로 들어갈지. 키가 없으면 실측 지도는 `true`, `test_map_v04`·`test_map_v05`는 `false`(전진). 바꾼 뒤에는 PC 빌드와 로봇 `--deploy`가 필요합니다(로봇의 `mobile_controller`·`docking_server`가 기동 때 읽음).
 - 서빙 팔 rest 연동 시뮬(가짜 팔 + 실제 `serving_arm_driver`, P1~P3 판정): `cd ~/frybot_ws && bash archive/sim_runs_2026-11-26/20261126_integ2_rest_sim/scripts/run.sh <run_id>`. 결과는 `runs/<run_id>/rest_report.md`, 끝나면 `archive/sim_runs_<날짜>/`로 옮깁니다.
 - `export_map`은 `--help`를 지원하지 않습니다. `--proto` 외의 첫 인자는 출력 폴더 이름으로 받아들여 그 이름의 폴더를 만듭니다.
@@ -456,13 +633,15 @@ ros2 launch frybot_arm cooking.launch.py
 |---|---|
 | 실기기 런치 종료 | 런치 터미널에서 Ctrl-C |
 | 로봇에 남은 프로그램 정지 | `ros2 run frybot_bringup robot_remote --all --stop` |
-| PC의 FryBot 프로세스 전부 종료 | `./scripts/stop_all.sh` |
+| 이 셸과 같은 도메인의 FryBot 런치 종료 | `./scripts/stop_all.sh` (끌 대상만 보기: `--dry-run`) |
+| 실행 하나만 종료 | `./scripts/stop_all.sh <run_id>` (명령줄에 `run_id:=<run_id>`가 든 런치만) |
 
-`stop_all.sh`는 주의해서 씁니다.
+`stop_all.sh`(2026-12-01 작업 지시 24 F6에서 다시 씀)는 이렇게 동작합니다.
 
-- 반드시 단독 명령으로 실행합니다. 다른 명령과 한 줄에 이어 쓰면 그 셸도 함께 꺼집니다.
-- 프로세스를 이름으로 끄기 때문에 같은 PC에서 돌던 다른 Nav2, RViz, Gazebo 작업도 꺼집니다.
-- 실기기 런치를 이것으로 끄면 로봇 쪽 정지가 끝나기 전에 원격 프로세스가 죽을 수 있습니다. 실기기는 Ctrl-C로 끄고, 로봇이 남았으면 `--stop`을 씁니다.
+- 이 사용자가 띄운 `ros2 launch frybot_bringup …` 런치 중 런치를 띄운 셸의 `ROS_DOMAIN_ID`가 지금 셸과 같은 것과 그 자손만 끕니다. 런치에 SIGINT를 보내 최대 20초 기다리고(실기기 런치는 이때 `robot_remote`가 로봇 쪽 정지를 처리), 남은 자손에 SIGINT → 5초 → SIGTERM → 3초 → SIGKILL 순서입니다.
+- 이름으로 끄지 않으므로 다른 세션의 벤치·배포·RViz나 다른 프로젝트의 Nav2·Gazebo는 끄지 않습니다. 런치가 띄우지 않은 것(`cam_record`, `screen_record`, `guest_tracker`, 다른 터미널에서 직접 띄운 노드)도 끄지 않습니다.
+- 시뮬은 런치가 노드를 도메인 74로 띄우지만, 비교하는 값은 런치를 실행한 셸의 `ROS_DOMAIN_ID`입니다. 런치를 띄운 셸과 같은 설정의 셸에서 실행합니다.
+- 실기기는 지금도 런치 터미널에서 Ctrl-C로 끄는 것을 먼저 쓰고, 로봇이 남았으면 `robot_remote --all --stop`을 씁니다. 실기기 런치를 `stop_all.sh`로 끈 경우의 로봇 쪽 정지는 확인 필요입니다.
 
 ## 9. 하지 말 것
 

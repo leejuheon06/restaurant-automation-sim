@@ -22,6 +22,9 @@ merge_videos.py 가 두 영상을 시각으로 맞춰 붙일 수 있다. 2026-11
     python3 scripts/screen_record.py --run-id d1_v001
     python3 scripts/screen_record.py --run-id t42 --duration 60
     python3 scripts/screen_record.py --run-id t43 --monitor HDMI-1-0
+    python3 scripts/screen_record.py --run-id t44 --monitor all
+        ([수정 2026-12-05] 작업 지시 33 추가: 연결된 모니터 전체, 지금 PC
+        는 HDMI-1-0 + eDP-1 = 3840x1080)
 
 멈추기: 터미널에서 Ctrl+C(SIGINT)나 SIGTERM.
 """
@@ -91,7 +94,8 @@ def find_monitor(name: str) -> tuple[tuple[int, int, int, int] | None,
     """모니터 name 의 화면 영역을 xrandr 출력에서 찾는다.
 
     Args:
-        name: xrandr 의 출력 이름 (예: eDP-1).
+        name: xrandr 의 출력 이름 (예: eDP-1). 'all' 이면 연결된 모니터
+            전체를 감싸는 영역.
 
     Returns:
         (영역, 연결된 모니터 이름 목록). 영역은 화면 좌표
@@ -102,15 +106,21 @@ def find_monitor(name: str) -> tuple[tuple[int, int, int, int] | None,
                              capture_output=True, text=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None, []
-    box, names = None, []
+    box, names, boxes = None, [], []
     for line in out.splitlines():
         found = _MONITOR_LINE.match(line)
         if not found:
             continue
         names.append(found.group(1))
+        width, height, left, top = (int(v) for v in found.groups()[1:])
+        boxes.append((left, top, left + width, top + height))
         if found.group(1) == name:
-            width, height, left, top = (int(v) for v in found.groups()[1:])
-            box = (left, top, left + width, top + height)
+            box = boxes[-1]
+    # [수정 2026-12-05] 작업 지시 33 추가: 'all' 이면 연결된 모니터를 모두
+    # 감싸는 영역(듀얼 모니터 전체)
+    if name == 'all' and boxes:
+        box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+               max(b[2] for b in boxes), max(b[3] for b in boxes))
     return box, names
 
 
@@ -233,9 +243,11 @@ def main() -> int:
     ap.add_argument('--runs-dir', default=str(_RUNS_DIR))
     # [수정 2026-11-27] --window·--wait·--full 을 지우고 --monitor 추가
     # (관리자 화면을 띄운 모니터 전체를 찍음)
+    # [수정 2026-12-05] 작업 지시 33 추가: all = 듀얼 모니터 전체
     ap.add_argument('--monitor', default='eDP-1',
                     help='녹화할 모니터(xrandr 출력 이름). 관리자 화면을 '
-                         '전체 화면으로 띄운 노트북 모니터가 기본')
+                         '전체 화면으로 띄운 노트북 모니터가 기본. all 이면 '
+                         '연결된 모니터 전체')
     ap.add_argument('--fps', type=int, default=15)
     ap.add_argument('--duration', type=float, default=0.0,
                     help='녹화 시간(초). 0이면 멈출 때까지')

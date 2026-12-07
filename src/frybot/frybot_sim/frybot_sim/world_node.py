@@ -1,6 +1,8 @@
-"""Store world simulation: occupancy map, RViz markers, guests, ceiling camera (chair QR) streamer."""
-# 가상 매장 시뮬 노드: 점유 격자(/map), RViz 마커, 손님 움직임, 천장
-# 카메라(의자 QR) 대역. 가상 매장(proto) 시뮬에서만 뜬다.
+"""Store world sim: occupancy map, RViz markers, guests, seat camera."""
+# 가상 매장 시뮬 노드: 점유 격자(/map), RViz 마커, 손님 움직임, 자리 점유
+# 카메라(테이블 착석 인원, [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR
+# 에서 바꿈) 대역. 가상 매장(proto) 시뮬과, store 키가 있는 실측 지도
+# 시뮬(test_map_v06b)에서 뜬다([수정 2026-12-01] 작업 지시 24 C: 주석 정정).
 import json
 import math
 import time
@@ -14,6 +16,10 @@ from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from frybot_control import layout as L
+# [수정 2026-12-01] 실측 지도 매장 시뮬(store 키가 있는 지도)
+# [수정 2026-12-05] 작업 지시 29 Q-3: 마커 id 에 로봇 번호 전체
+from frybot_control.fleet_core import robot_number
+from frybot_control.map_catalog import active_map_id
 from frybot_interfaces.msg import RobotStatus
 
 from frybot_mobile.arm_common import CameraStreamer
@@ -38,12 +44,22 @@ class World(Node):
         super().__init__('world')
         p = self.declare_parameter
         self.guest_speed = p('guest_speed', 0.07).value  # 손님 속도(m/s)
-        self.lay = L.to_json()  # 가상 매장 도면 JSON
+        # [수정 2026-12-01] 실측 지도면 그 지도의 store(테이블·입구·조리 팔).
+        # /map 은 map_server 가 내므로 여기서는 내지 않음
+        self.measured = bool(active_map_id())
+        self.lay = L.store_json(active_map_id()) if self.measured \
+            else L.to_json()  # 가상 매장 도면 JSON
+        if self.lay is None:
+            raise RuntimeError(f'world: {active_map_id()} 에 store 키가 '
+                               '없어 매장 시뮬을 띄울 수 없습니다')
         self.graph = L.Graph()  # 로드맵(노드 위치 조회용)
         # /map·고정 마커용 래치 QoS(늦게 붙은 RViz 도 받음)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         # 지도, 고정 마커, 움직이는 마커, 손님·의자 상태(/sim/world_state)
-        self.pub_map = self.create_publisher(OccupancyGrid, '/map', latched)
+        # [수정 2026-12-01] 작업 지시 24 web B-3: /map 발행자는 가상 매장일 때만
+        # 만듦(실측 지도는 map_server 가 /map 을 냄)
+        self.pub_map = (None if self.measured else self.create_publisher(
+            OccupancyGrid, '/map', latched))
         self.pub_static = self.create_publisher(MarkerArray, '/frybot/markers_static', latched)
         self.pub_mk = self.create_publisher(MarkerArray, '/frybot/markers', 10)
         self.pub_world = self.create_publisher(String, '/sim/world_state', 10)
@@ -59,14 +75,18 @@ class World(Node):
         self.create_subscription(String, '/sim/customer_cmd', self._cmd, 20)
         self.create_subscription(RobotStatus, '/fleet/robot_status', self._robot, 50)
         self.state = {'rest': {}, 'fms': {}}  # 받은 상태 JSON
-        self.robots, self.guests = {}, {}      # guests: visit_id -> dict(x, y, straggle, gone, phase)
-        # 천장 카메라 대역: 의자 QR 프레임을 AI 서버(UDP)로 보냄
+        # guests: visit_id -> dict(x, y, straggle, gone, phase, party, table)
+        # ([수정 2026-12-01] 작업 지시 24 C: 주석 정정: party, table 추가)
+        self.robots, self.guests = {}, {}
+        # 자리 점유 카메라 대역: 테이블 착석 인원 프레임을 AI 서버(UDP)로 보냄
+        # ([수정 2026-12-05] 작업 지시 28 10.6: 의자 QR 프레임에서 바꿈)
         self.cam = CameraStreamer('ceiling', port=p('ai_udp_port', 9100).value)
-        self._publish_map()
+        if not self.measured:
+            self._publish_map()
         self.pub_static.publish(self._static_markers())
         self.create_timer(0.1, self._step)  # 손님 이동·상태 발행
         self.create_timer(0.2, self._markers)  # 움직이는 마커
-        self.create_timer(1.0, self._ceiling)  # 천장 카메라 프레임
+        self.create_timer(1.0, self._ceiling)  # 자리 점유 카메라 프레임
         self._last = time.time()  # _step 의 dt 계산용
 
     # 상태 토픽 JSON 을 self.state[key] 에 넣음. 깨진 JSON 은 버림
@@ -110,6 +130,10 @@ class World(Node):
             live.add(vid)
             g = self.guests.setdefault(vid, dict(x=door[0] + 0.03 * ((vid % 3) - 1), y=door[1] + 0.05, straggle=False,
                                                  gone=False, phase='DOOR', party=v['party'], table=v['table']))
+            # [수정 2026-12-05] 작업 지시 28 10.3: 안내 테이블이 바뀌면
+            # (GUIDE_RETABLE) 손님도 새 테이블로. 전에는 접수 때 테이블에 앉아
+            # 새 테이블이 빈자리로 보여 이용 종료가 잘못 났음(시뮬 매장만)
+            g['table'] = v['table']
             tgt = None
             if st == 'ASSIGNED':
                 tgt, g['phase'] = (door[0], door[1]), 'DOOR'
@@ -143,8 +167,10 @@ class World(Node):
                                     table=g['table']) for k, g in self.guests.items()},
             'chairs': self._chairs()})))
 
+    # [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR 을 지움. 화면이 빈 의자를
+    # 그리는 데만 씀(world_state 의 chairs)
     def _chairs(self):
-        """table id -> number of chairs whose QR is visible (a seated guest covers the QR)."""
+        """테이블 번호 -> 빈 의자 수(착석한 손님이 앉은 만큼 뺌)."""
         out = {}
         for tid, t in self.lay['tables'].items():
             used = 0
@@ -156,11 +182,17 @@ class World(Node):
             out[tid] = t['seats'] - used
         return out
 
-    # 천장 카메라 프레임: 테이블마다 좌석 수와 보이는 QR 수
+    # 자리 점유 카메라 프레임: 테이블마다 좌석 수와 착석 인원
+    # [수정 2026-12-05] 작업 지시 28 10.6: qr_visible(보이는 의자 QR 수) ->
+    # occupied(앉은 사람 수)
+    # [수정 2026-12-05] 문구 정정: 이름의 ceiling 은 옛 이름(동작 유지).
+    # 로봇 위치 판정 카메라가 아니라 자리 점유 카메라(별도 USB) 대역
     def _ceiling(self):
         ch = self._chairs()
-        self.cam.send('ceiling', tables=[dict(table_id=int(t), seats=v['seats'], qr_visible=ch[t])
-                                         for t, v in self.lay['tables'].items()])
+        self.cam.send('ceiling', tables=[
+            dict(table_id=int(t), seats=v['seats'],
+                 occupied=v['seats'] - ch[t])
+            for t, v in self.lay['tables'].items()])
 
     # ------------------------------------------------------------ map + markers
     # 1 cm 점유 격자를 /map 으로 한 번 발행(래치)
@@ -196,19 +228,28 @@ class World(Node):
     # 입구·퇴식구 200번대, 조리 팔 210번대, 비켜 서는 곳 300번대, 대기 310번대
     def _static_markers(self):
         a, lay = MarkerArray(), self.lay
-        a.markers.append(self._box('zone', 0, lay['zones']['charge'], 0.0, 0.001, COL['charge']))
-        a.markers.append(self._box('zone', 1, lay['zones']['cook_zone'], 0.0, 0.001, COL['cook']))
-        a.markers.append(self._box('wall', 0, lay['zones']['wall'], 0.0, 0.12, COL['wall']))
-        a.markers.append(self._box('counter', 0, [2.045, 0.08, 2.11, 0.92], 0.0, 0.10, COL['counter']))
-        for i, (k, r) in enumerate(lay['bays'].items()):
+        # [수정 2026-12-01] 실측 지도 store 에는 충전 구역·벽·조리대·비켜
+        # 서는 곳·대기·충전대 사각형이 없음(지도 그림이 벽을 보여 줌)
+        zones = lay.get('zones', {})
+        for ns, i, key, h, col in (('zone', 0, 'charge', 0.001, 'charge'),
+                                   ('zone', 1, 'cook_zone', 0.001, 'cook'),
+                                   ('wall', 0, 'wall', 0.12, 'wall')):
+            if key in zones:
+                a.markers.append(
+                    self._box(ns, i, zones[key], 0.0, h, COL[col]))
+        if not self.measured:
+            a.markers.append(self._box(
+                'counter', 0, [2.045, 0.08, 2.11, 0.92], 0.0, 0.10,
+                COL['counter']))
+        for i, r in enumerate(lay.get('bays', {}).values()):
             a.markers.append(self._box('bay', i, r, 0.0, 0.002, (0.6, 0.85, 0.6, 0.7)))
             a.markers.append(self._mk('label', 300 + i, Marker.TEXT_VIEW_FACING, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, 0.03,
                                       0, 0, 0.03, (0.1, 0.45, 0.15), '비켜 서는 곳'))
-        for i, (k, r) in enumerate(lay['standby'].items()):
+        for i, r in enumerate(lay.get('standby', {}).values()):
             a.markers.append(self._box('standby', i, r, 0.0, 0.002, (0.45, 0.8, 0.5, 0.8)))
             a.markers.append(self._mk('label', 310 + i, Marker.TEXT_VIEW_FACING, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, 0.03,
                                       0, 0, 0.03, (0.1, 0.45, 0.15), '대기'))
-        for i, (k, r) in enumerate(lay['chargers'].items()):
+        for i, (k, r) in enumerate(lay.get('chargers', {}).items()):
             a.markers.append(self._box('charger', i, r, 0.001, 0.002, (0.2, 0.45, 0.9, 0.9)))
             a.markers.append(self._mk('label', 100 + i, Marker.TEXT_VIEW_FACING, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2, 0.02,
                                       0, 0, 0.03, (0.1, 0.2, 0.6), k))
@@ -220,7 +261,8 @@ class World(Node):
         for i, (name, key) in enumerate((('입구', 'door'), ('퇴식구', 'dish_return'))):
             x, y = lay[key]
             a.markers.append(self._mk('label', 200 + i, Marker.TEXT_VIEW_FACING, x, y, 0.16, 0, 0, 0.035, (0.4, 0.2, 0.8), name))
-        for i, (k, v) in enumerate(lay['cook_arms'].items()):
+        # [수정 2026-12-05] 작업 지시 29 Q-6: B007 안 쓰는 반복 변수 k → v 만
+        for i, v in enumerate(lay['cook_arms'].values()):
             a.markers.append(self._mk('label', 210 + i, Marker.TEXT_VIEW_FACING, v['pos'][0] + 0.12, v['pos'][1], 0.3, 0, 0,
                                       0.035, (0.8, 0.3, 0.1), v['label']))
         ln = self._mk('roadmap', 0, Marker.LINE_LIST, 0, 0, 0.002, 0.004, 0, 0, COL['node'])
@@ -266,8 +308,13 @@ class World(Node):
         slots = fms.get('cooking', {}).get('slots', {})
         for name, n in slots.items():
             x, y = self.graph.pos(name)
+            # [수정 2026-12-01] 실측 지도: 받는 곳(D1_STOP) 왼쪽에 쌓음
+            dx = x - 0.06 if self.measured else 1.96
             for j in range(n):
-                a.markers.append(self._mk('dish', 500 + k, Marker.CYLINDER, 1.96, y - 0.05 + 0.05 * j, 0.02, 0.035, 0.035, 0.012, (1.0, 0.75, 0.2)))
+                a.markers.append(self._mk(
+                    'dish', 500 + k, Marker.CYLINDER, dx,
+                    y - 0.05 + 0.05 * j, 0.02, 0.035, 0.035, 0.012,
+                    (1.0, 0.75, 0.2)))
                 k += 1
         # 전달된 음식은 회수 로봇이 실을 때까지 테이블 위에 그림
         for o in rest.get('orders', []):
@@ -284,13 +331,21 @@ class World(Node):
         # 로봇 이름·상태·임무, 실은 음식, 남은 경로
         for r in fms.get('robots', []):
             c = ROBOT_COL.get(r['id'], (0.5, 0.5, 0.5))
-            a.markers.append(self._mk('rlabel', int(r['id'][-1]), Marker.TEXT_VIEW_FACING, r['x'], r['y'], 0.22, 0, 0, 0.028, c,
-                                      f"{r['id']} {r['state']}" + (f" [{r['task']}]" if r['task'] else '')))
+            # [수정 2026-12-05] 작업 지시 29 Q-3: 끝 한 자리(pinky1 =
+            # pinky11 마커가 겹침) → 끝 숫자 전체
+            a.markers.append(self._mk(
+                'rlabel', robot_number(r['id']), Marker.TEXT_VIEW_FACING,
+                r['x'], r['y'], 0.22, 0, 0, 0.028, c,
+                f"{r['id']} {r['state']}"
+                + (f" [{r['task']}]" if r['task'] else '')))
             if r.get('carrying'):
                 a.markers.append(self._mk('dish', 500 + k, Marker.CYLINDER, r['x'], r['y'], 0.125, 0.035, 0.035, 0.012, (1.0, 0.75, 0.2)))
                 k += 1
             if r.get('route'):
-                ln = self._mk('route', int(r['id'][-1]), Marker.LINE_STRIP, 0, 0, 0.004, 0.008, 0, 0, c + (0.9,))
+                # [수정 2026-12-05] 작업 지시 29 Q-3: 끝 숫자 전체
+                ln = self._mk('route', robot_number(r['id']),
+                              Marker.LINE_STRIP, 0, 0, 0.004, 0.008, 0, 0,
+                              c + (0.9,))
                 ln.points = [Point(x=r['x'], y=r['y'], z=0.0)] + [Point(x=self.lay['nodes'][n][0], y=self.lay['nodes'][n][1], z=0.0)
                                                                   for n in r['route'][1:] or r['route']]
                 a.markers.append(ln)
@@ -304,8 +359,14 @@ class World(Node):
                                       f"{j['menu']} · {j['step']}" if j else 'IDLE'))
         # 위쪽에 쓰는 스케줄러·플래너 이름
         alg = fms.get('algorithms', {})
-        a.markers.append(self._mk('hud', 0, Marker.TEXT_VIEW_FACING, 1.0, 1.13, 0.05, 0, 0, 0.04, (0.1, 0.1, 0.1),
-                                  f"scheduler={alg.get('scheduler', '?')}  planner={alg.get('planner', '?')}"))
+        # [수정 2026-12-01] 실측 지도: 매장 위쪽 벽 바로 위
+        hx, hy = (1.0, 1.13) if not self.measured else (
+            (lay['bounds'][0] + lay['bounds'][2]) / 2, lay['bounds'][3] + 0.1)
+        a.markers.append(self._mk(
+            'hud', 0, Marker.TEXT_VIEW_FACING, hx, hy, 0.05, 0, 0, 0.04,
+            (0.1, 0.1, 0.1),
+            f"scheduler={alg.get('scheduler', '?')}  "
+            f"planner={alg.get('planner', '?')}"))
         self.pub_mk.publish(a)
 
 

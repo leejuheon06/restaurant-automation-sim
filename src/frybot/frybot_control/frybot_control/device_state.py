@@ -20,6 +20,9 @@ STATE = {            # variable: (code, Korean meaning)
     'CHARGING':       ('STA_007', '충전 중'),
     'HOLDING':        ('STA_008', '동작 보류 중'),
     'FAULT_HANDLING': ('STA_009', '이상 대응 중'),
+    # [수정 2026-12-05] 작업 지시 29 Q-4: 아래 둘은 Confluence State
+    # Diagram V1.0(13697058, 조치·사용 제한)에 정의돼 있으나 아직 이
+    # 상태를 내는 코드가 없음(정의만 있음)
     'RECOVERY_CHECK': ('STA_010', '복구 점검 중'),
     'OUT_OF_SERVICE': ('STA_011', '운용 제외'),
     'OFFLINE':        ('STA_012', '연결 두절'),
@@ -33,6 +36,9 @@ ERROR = {
     'SENSOR_ERROR':        ('ERR_002', '센서 이상'),
     'DRIVE_ERROR':         ('ERR_003', '주행 구동 이상'),
     'ARM_ERROR':           ('ERR_004', '팔 구동 이상'),
+    # [수정 2026-12-05] 작업 지시 29 Q-4: ERR_005~007 은 Confluence State
+    # Diagram V1.0(13697058) 오류 표에 정의돼 있으나 아직 보고하는 코드가
+    # 없음(정의만 있음)
     'GRIPPER_ERROR':       ('ERR_005', '말단 장치 이상'),
     'CHARGING_ERROR':      ('ERR_006', '충전 이상'),
     'BATTERY_ERROR':       ('ERR_007', '배터리 이상'),
@@ -62,7 +68,9 @@ def report(state, error=None):
     return {'state': state, 'code': code, 'ko': ko, 'error': error or '', 'error_code': ERROR[error][0] if error else ''}
 
 
-def mobile_state(activity, online=True, seen=True, error=''):
+# [수정 2026-12-01] 작업 지시 24 control A-02 삭제: seen 인자와 '보고를
+# 받은 적 없음' 분기(호출처 fleet_core snapshot 이 넘기지 않아 늘 True)
+def mobile_state(activity, online=True, error=''):
     """Common device state of an AMR from the Task Manager's activity name (FleetCore.robot_state).
     `error`: what the robot reports itself in RobotStatus.error (an ERROR name); it is shown unless the Task Manager
     already knows a cause of its own (emergency stop, suspended task, connection lost).
@@ -70,14 +78,12 @@ def mobile_state(activity, online=True, seen=True, error=''):
     Args:
         activity: FleetCore.robot_state() 의 활동 이름(MOVING, LOADING 등).
         online: 상태 보고가 이어지고 있는지.
-        seen: 상태 보고를 한 번이라도 받았는지. 지금 호출처(fleet_core
-            snapshot)는 넘기지 않아 늘 True(확인 필요: 쓰임이 남았는지).
         error: 로봇이 보고한 오류 이름.
 
     Returns:
         report() 와 같은 형식의 dict.
     """
-    rep = _mobile_state(activity, online, seen)
+    rep = _mobile_state(activity, online)
     # 관제가 따로 정한 오류가 없을 때만 로봇이 보고한 오류를 보임.
     # 통신 이상은 보류(HOLDING), 다른 오류는 이상 대응 중(FAULT_HANDLING)
     if error in ERROR and error != 'NO_ERROR' and rep['error'] in ('', 'NO_ERROR'):
@@ -87,15 +93,13 @@ def mobile_state(activity, online=True, seen=True, error=''):
 
 
 # 관제 활동 이름만으로 정하는 공통 상태. 위에서부터 먼저 맞는 조건이 이김
-def _mobile_state(activity, online=True, seen=True):
+def _mobile_state(activity, online=True):
     # [수정 2026-11-20] T-49: 기동 때 자동 위치 추정 중(아직 온라인 아님)
     if activity == 'LOCALIZING':
         return report('INITIALIZING', 'NO_ERROR')
     # [수정 2026-11-20] T-49: 위치를 못 찾음(관리자가 RViz 로 정해야 함)
     if activity == 'NOT_LOCALIZED':
         return report('INITIALIZING', 'SELF_CHECK_ERROR')
-    if not seen:  # 상태 보고를 한 번도 받지 못함
-        return report('UNKNOWN')
     if not online:  # 상태 보고가 끊김
         return report('OFFLINE', 'COMMUNICATION_ERROR')
     if activity == 'E_STOP':

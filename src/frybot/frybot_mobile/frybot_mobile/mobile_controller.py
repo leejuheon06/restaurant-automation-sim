@@ -14,11 +14,12 @@ FrybotMobile Arm Controller (ArmJob action), Camera Streamer (UDP).
 Precise docking: when a route ends on a dock (charger, pick-up spot, dish return, table stop: layout.docks()), the
 last segment is not a Nav2 goal. From the node before the dock the robot turns to the dock heading, the Nav2 docking
 server drives it onto the dock pose (on the ArUco wall marker where there is one), and the heading is trimmed.
-The camera is still a stand-in (JSON "frames"); so is the serving arm
-(timed arm jobs) unless serving_arm:=real.
-[수정 2026-11-20] serving_arm:=real 이면 팔 작업(/<robot>/arm_job)을 서빙 팔의
-실물 구동부(/<robot>/serving_arm/arm_job, serving_arm_driver)로 넘김.
-기본('')은 지금처럼 대역(시간만 지나면 성공).
+The camera is still a stand-in (JSON "frames").
+[수정 2026-12-01] 팔 작업(/<robot>/arm_job)은 늘 /<robot>/serving_arm/arm_job
+으로 넘김(Pinky Pro 처럼 위층은 하나, 받는 쪽을 런치가 고름). 받는 쪽은
+serving_arm:='' 이면 대역 노드 serving_arm_sim(시간만 지나면 성공), real 이면
+서빙 팔 실물 구동부 serving_arm_driver. 이 노드의 serving_arm 파라미터는
+이제 실물 팔 자세 연동(주행 전 접기, 충전소에서 펴기)을 켜는 뜻만 남음.
 한국어 요약: AMR 한 대에서 도는 제어기. 관제(task_manager)가 보낸
 NavigateRoute 경로를 허가(TrafficGrant)받은 구간까지만 주행하고, 팔 작업
 (ArmJob)을 수행하거나 실물 구동부로 넘기며, /fleet/robot_status 로
@@ -43,7 +44,11 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 # [수정 2026-11-19] T-41: 기본 QoS 이벤트 처리기를 끄는 데 씀
 from rclpy.event_handler import PublisherEventCallbacks
 from rclpy.event_handler import SubscriptionEventCallbacks
+# [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 처리
+# (pinky_driver T-59·T-62 방식)
+from rclpy.executors import ExternalShutdownException
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rclpy.time import Time
 from rclpy.qos import DurabilityPolicy
@@ -200,8 +205,10 @@ class MobileController(Node):
         # 충전으로 잘못 보아 CHARGING 을 보고했고, 관제가 이동 명령을 거절했음
         self.charger_radius = p('charger_radius', 0.10).value
         self.arm_task = ''  # 팔 작업의 task_id
-        # [수정 2026-11-20] 서빙 팔: '' = 대역(시간만 지나면 성공),
-        # 'real' = 실물 구동부(/<robot>/serving_arm/arm_job)로 넘김.
+        # [수정 2026-12-01] 작업 지시 24 C: 11-20·12-01 두 겹을 하나로.
+        # serving_arm: 팔 작업은 값과 상관없이 늘 /<robot>/serving_arm/arm_job
+        # 으로 넘김(받는 쪽은 런치가 고름). 'real' 은 실물 팔 자세
+        # 연동(arm_link)을 켜고, '' 는 연동하지 않음
         # serving_arm_wait_sec: 구동부를 찾거나 끊김을 판정하는 시간(초)
         self.serving_arm = p('serving_arm', '').value
         if self.serving_arm not in SERVING_ARM_MODES:
@@ -221,6 +228,13 @@ class MobileController(Node):
         self.yield_reverse = p('yield_reverse', True).value
         self.lidar_yaw = p('lidar_yaw', math.pi).value
         self.rear_stop = p('rear_stop_dist', 0.10).value     # m from the lidar (the rear edge is 4.5 cm behind it)
+        # [수정 2026-12-05] 작업 지시 28 10.2 5번(B-2): 도킹 중 라이다 정지·스캔
+        # 끊김으로 섰을 때 도크 자세까지 남은 거리가 이 값(m) 이하면 도착,
+        # 넘으면 경로를 DOCK_BLOCKED 로 돌려줌(전에는 거리와 관계없이 도착).
+        # 0.04: v06b·v07 D1_STOP 설계상 약 2 mm, 11-27 H2 후진 도킹 로그 +25~
+        # +34 mm(실제는 추정보다 벽 쪽, 5 cm 지도)를 도착으로 남기는 값
+        self.dock_arrive_tol = float(p('dock_arrive_tol', 0.04).value)
+        self.dock_fail = ''   # 도킹 구간 실패 사유(경로 실행 루프가 읽고 비움)
         self.rear, self.rear_t = None, 0.0                   # nearest return behind the robot, wall time of the scan
         # [수정 2026-11-26] 후진 도킹: 뒤 라이다 평가를 켠 시각(_rear_clear)
         self.rear_since = 0.0
@@ -393,22 +407,31 @@ class MobileController(Node):
         ActionServer(self, NavigateRoute, f'/{self.rid}/navigate_route', execute_callback=self._navigate,
                      goal_callback=lambda g_: GoalResponse.ACCEPT, cancel_callback=lambda g_: CancelResponse.ACCEPT,
                      handle_accepted_callback=self._accepted, callback_group=cb)
-        # 팔 작업 액션 서버(대역 또는 실물 구동부로 전달)
-        ActionServer(self, ArmJob, f'/{self.rid}/arm_job', execute_callback=self._arm_job,
-                     cancel_callback=lambda g_: CancelResponse.ACCEPT, callback_group=cb)
+        # 팔 작업 액션 서버. 늘 /<robot>/serving_arm/arm_job 으로 전달(받는
+        # 쪽은 대역 serving_arm_sim 또는 실물 구동부, [수정 2026-12-01] 작업
+        # 지시 24 C: 주석 정정)
+        # [수정 2026-12-01] 작업 지시 24 mobile A-5: _arm_job 래퍼를 지우고
+        # _arm_forward 를 직접 씀
+        ActionServer(self, ArmJob, f'/{self.rid}/arm_job',
+                     execute_callback=self._arm_forward,
+                     cancel_callback=lambda g_: CancelResponse.ACCEPT,
+                     callback_group=cb)
         # [수정 2026-11-20] 실물 서빙 팔로 넘길 때만 만드는 액션 클라이언트
-        self.arm_cli = None
-        if self.serving_arm == 'real':
-            self.arm_cli = ActionClient(
-                self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
-                callback_group=cb)
+        # [수정 2026-12-01] 늘 만듦(대역 serving_arm_sim 도 같은 액션을 받음).
+        # 자세 연동은 arm_link(serving_arm:=real)일 때만
+        self.arm_cli = ActionClient(
+            self, ArmJob, f'/{self.rid}/serving_arm/arm_job',
+            callback_group=cb)
+        self.arm_link = self.serving_arm == 'real'
         # [수정 2026-11-26] 서빙 팔 자세 연동(serving_arm:=real 일 때만 씀).
-        # arm_pose: 실물 팔 자세를 작업 결과로 추적(HOME / REST / UNKNOWN).
+        # arm_posture: 실물 팔 자세를 작업 결과로 추적(HOME / REST / UNKNOWN).
         # 기동 때는 충전소 대기 조건대로 HOME(구동부는 기동 때 팔을 움직이지
         # 않음). arm_lock: 팔 구동부에 한 번에 한 목표만(접기·펴기·관제 작업),
         # arm_preempt: 펴기(HOME)를 다른 작업이 끊어야 할 때 True.
         # arm_home_delay: 홈에서 경로가 끝난 뒤 펴기까지 기다리는 시간(초)
-        self.arm_pose = 'HOME'
+        # [수정 2026-12-01] 작업 지시 24 mobile B-9: 필드 이름 arm_pose ->
+        # arm_posture(관절값 함수 arm_common.arm_pose 와 이름이 겹쳤음)
+        self.arm_posture = 'HOME'
         self.arm_lock = threading.Lock()
         self.arm_preempt = False
         self.arm_home_delay = p('arm_home_delay', 1.0).value
@@ -722,7 +745,9 @@ class MobileController(Node):
         동행·무진행을 확인한 뒤, 구간마다 정밀 도킹 / cmd_vel 직접 주행 /
         Nav2 / 직선 주행 중 하나로 움직인다. 결과 reason: OK, E_STOP,
         FMS_RESTART, CANCELED, PREEMPTED, GUEST_LOST, NO_PROGRESS,
-        NAV2_FAILED.
+        NAV2_FAILED, DOCK_BLOCKED(도킹 중 라이다로 섰는데 도크까지
+        dock_arrive_tol 넘게 남음), DOCK_NO_ENTRY(도크 한 노드 경로, 작업
+        지시 30), ARM_BUSY, ARM_*(서빙 팔 접기 실패).
         """
         goal = gh.request
         # route: Waypoint 목록, pv: 경로 번호, guide: 손님 안내(후진·저속)
@@ -748,9 +773,30 @@ class MobileController(Node):
         if reached == 0:
             self.node_id = route[0].node_id
         self._fb(gh, pv, reached, 'ACCEPTED')  # 수락 피드백
+        # [수정 2026-12-05] 작업 지시 30 R05-01: 도크로 끝나는 한 노드 경로는
+        # 도킹 분기(tgt > 0)를 타지 못해 일반 구간으로 도크에 들어갔음(라이다
+        # 정지·DOCK_BLOCKED 판정·도크 방향 맞춤 없음). 도크에서
+        # dock_arrive_tol 넘게 떨어져 있으면 움직이지 않고 돌려줌(관제가 도크
+        # 앞 노드부터 다시 계획). 이미 도크에 선 경우(같은 노드 재정렬)는 그대로
+        if len(route) == 1 and reached < 0:
+            off = math.hypot(route[0].x - self.x, route[0].y - self.y)
+            if (self.docks.get((round(route[0].x, 3), round(route[0].y, 3)))
+                    is not None and off > self.dock_arrive_tol):
+                self._stop()
+                self.get_logger().error(
+                    f'{self.rid}: route is only the dock {route[0].node_id}, '
+                    f'{off * 1000:.0f} mm away (> '
+                    f'{self.dock_arrive_tol * 1000:.0f} mm): not driving into '
+                    'it as an ordinary segment, giving the route back '
+                    '(DOCK_NO_ENTRY)')
+                self.nav_state = 'IDLE'
+                res.reached_index, res.reason = reached, 'DOCK_NO_ENTRY'
+                gh.abort()
+                return res
         # [수정 2026-11-26] 서빙 팔 자세 연동: 실물 팔이 작업 중이면 경로를
         # 시작하지 않음(관제도 순서를 지키지만 로봇 쪽에서도 막음)
-        if self.arm_cli is not None and self.arm_state != 'IDLE':
+        # [수정 2026-12-01] 실물 팔 자세 연동일 때만(arm_link)
+        if self.arm_link and self.arm_state != 'IDLE':
             self.get_logger().error(
                 f'{self.rid}: arm job {self.arm_state} running, route refused')
             res.reached_index, res.reason = reached, 'ARM_BUSY'
@@ -809,7 +855,8 @@ class MobileController(Node):
             # 움직이기 전에 접음(REST). 비상 정지·취소·선점이면 접기를 끊고
             # 위의 확인으로 돌아감. 접기에 실패하면(ARM_OFFLINE·ARM_TIMEOUT
             # 등) 출발하지 않고 그 사유로 경로를 돌려줌(관제가 임무를 보류)
-            if self.arm_cli is not None and self.arm_pose != 'REST':
+            # [수정 2026-12-01] arm_cli 는 늘 있으므로 arm_link 로 가림
+            if self.arm_link and self.arm_posture != 'REST':
                 self._stop()
                 self.nav_state = 'ARM_FOLD'
                 why = self._arm_call(
@@ -912,6 +959,15 @@ class MobileController(Node):
                     (pv, tgt), dock,
                     True if self.dock_backwards else rev[tgt], dt,
                     route[tgt - 1])
+                # [수정 2026-12-05] 작업 지시 28 10.2 5번: 도크 앞에서 막혀
+                # 섰으면 도착이 아니라 실패로 돌려줌(관제가 재시도 뒤 보류)
+                if self.dock_fail:
+                    why, self.dock_fail = self.dock_fail, ''
+                    self._stop()
+                    self.nav_state = 'IDLE'
+                    res.reached_index, res.reason = reached, why
+                    gh.abort()
+                    return res
             # [수정 2026-11-20] 막다른 노드에서 나가는 후진(dead_exit)도 같은
             # 방식(cmd_vel 직접, 뒤 라이다 검사)으로
             # [수정 2026-11-20] T-42(2차): 막다른 곳 첫 구간은 전진이어도 이
@@ -1021,6 +1077,12 @@ class MobileController(Node):
                 self.node_id, self.drive_error = route[tgt].node_id, False
                 self._fb(gh, pv, reached, 'MOVING')
             time.sleep(dt)
+        # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료로 루프를 나왔으면
+        # 성공으로 보고하지 않고 멈추기만 함(전에는 닫힌 컨텍스트에 succeed
+        # 를 시도)
+        if not rclpy.ok():
+            self._stop()
+            return res
         # 경로 끝: 정지, 속도 제한 해제, 성공 결과
         self._stop()
         if self.drive == 'nav2':
@@ -1031,7 +1093,8 @@ class MobileController(Node):
         # [수정 2026-11-26] 서빙 팔 자세 연동: 자기 홈(충전소)에서 끝나면
         # arm_home_delay 뒤 실물 팔을 0도 home 자세로 폄(그동안 새 경로가 오면
         # 안 폄)
-        if (self.arm_cli is not None and route
+        # [수정 2026-12-01] arm_cli 는 늘 있으므로 arm_link 로 가림
+        if (self.arm_link and route
                 and route[-1].node_id == self.home_node):
             threading.Thread(target=self._arm_home_later, args=(gh,),
                              daemon=True).start()
@@ -1256,13 +1319,21 @@ class MobileController(Node):
         # [수정 2026-11-17] R1-1/T-22: 직접 주행(양보 후진, 도킹 creep) 중
         # 취소·선점되면 마지막 cmd_vel이 남아 계속 움직였음.
         # 정지할 때 항상 0 속도를 한 번 보냄
-        if self.drive != 'kinematic':
-            self.pub_cmd.publish(Twist())
-        self._dock_cancel()
-        if self.drive == 'cmd_vel':
-            self.pub_cmd.publish(Twist())
-        elif self.drive == 'nav2':
-            self._nav2_cancel()
+        # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 중(rclpy.ok() 거짓)
+        # 닫힌 컨텍스트에 발행·취소하다 난 RCLError 만 받음(traceback 이
+        # 남았음).
+        # 컨텍스트가 살아 있을 때의 RCLError 는 그대로 올림
+        try:
+            if self.drive != 'kinematic':
+                self.pub_cmd.publish(Twist())
+            self._dock_cancel()
+            if self.drive == 'cmd_vel':
+                self.pub_cmd.publish(Twist())
+            elif self.drive == 'nav2':
+                self._nav2_cancel()
+        except _rclpy.RCLError:
+            if rclpy.ok():
+                raise
 
     # ------------------------------------------------------------ precise docking
     def _detected(self, m):
@@ -1281,7 +1352,9 @@ class MobileController(Node):
         start -> turn (to the dock heading) -> docking (Nav2 docking server) -> trim (heading), or, when the dock is
         not straight ahead of the node the robot comes from or docking fails, drive (ordinary segment) -> trim.
         align(출발 전 방향 맞춤, T-44)·settle(creep) 단계도 있음. 앞 라이다로
-        멈추면(T-46) 도크 자세 앞이어도 True(그 자리를 도착으로 침)."""
+        멈추면(T-46) 도크 자세 앞이어도 True(그 자리를 도착으로 침).
+        [수정 2026-12-05] 작업 지시 28: 단, 남은 거리가 dock_arrive_tol 을
+        넘으면 False 를 돌려주고 self.dock_fail = 'DOCK_BLOCKED'."""
         k = self.dk
         fk = (round(d['x'], 3), round(d['y'], 3))  # 도크 키(지도 좌표)
         if k['key'] != fk:
@@ -1386,7 +1459,28 @@ class MobileController(Node):
                         f'{dist * 1000:.0f} mm < '
                         f'{stop_d * 1000:.0f} mm' if front is False
                         else 'no fresh scan for 1 s') + '), '
-                    f'{along * 1000:+.0f} mm short of the dock pose')
+                    f'{along * 1000:+.0f} mm short of the dock pose'
+                    # [수정 2026-12-05] 작업 지시 30 R05-02: 정상 도착도 남은
+                    # 거리 분포를 모을 수 있게 허용 거리를 함께 남김
+                    f' (tol {self.dock_arrive_tol * 1000:.0f} mm)')
+                # [수정 2026-12-05] 작업 지시 28 10.2 5번: 남은 거리가
+                # dock_arrive_tol 을 넘으면 도착으로 치지 않고 실패
+                if along > self.dock_arrive_tol:
+                    # [수정 2026-12-05] 작업 지시 30 R05-02: 남은 거리·라이다
+                    # 거리·허용 거리를 한 줄에(실기기 분포 수집용)
+                    self.get_logger().error(
+                        f'{self.rid}: docking at {d["name"]} blocked '
+                        f'{along * 1000:+.0f} mm short (> tol '
+                        f'{self.dock_arrive_tol * 1000:.0f} mm, {side} lidar '
+                        + (f'{dist * 1000:.0f} mm' if front is False
+                           else 'no fresh scan for 1 s')
+                        + '), giving the route back (DOCK_BLOCKED)')
+                    k.update(key=None, stage='', state='', handle=None,
+                             marker=-1, lat0=None, trim_t=None)
+                    if self.drive == 'nav2':
+                        self.pub_dock_target.publish(Int32(data=-1))
+                    self.dock_fail = 'DOCK_BLOCKED'
+                    return False
                 k.update(stage='trim', state='', handle=None,
                          front_stop=True)
             elif k['state'] == 'SUCCEEDED':
@@ -1688,33 +1782,12 @@ class MobileController(Node):
             n.update(key=None, state='', handle=None)
 
     # ------------------------------------------------------------ Arm Controller (serving arm on the AMR)
-    def _arm_job(self, gh):
-        """팔 작업 실행. 대역은 duration 동안 관절 애니메이션 뒤 성공."""
-        g = gh.request
-        self.arm_state, self.arm_task = g.job, g.task_id
-        # [수정 2026-11-20] serving_arm:=real 이면 실물 구동부로 넘김
-        if self.arm_cli is not None:
-            return self._arm_forward(gh)
-        t0, dur = time.time(), max(0.2, g.duration)  # 최소 0.2초
-        while rclpy.ok():
-            if gh.is_cancel_requested or self.estop:      # canceled by the Task Manager, or emergency stop
-                self.arm_q, self.arm_state = list(REST), 'IDLE'
-                if gh.is_cancel_requested:
-                    gh.canceled()
-                else:
-                    gh.abort()
-                return ArmJob.Result(success=False, reason='CANCELED' if gh.is_cancel_requested else 'E_STOP')
-            pr = (time.time() - t0) / dur  # 진행률(0~1)
-            if pr >= 1.0:
-                break
-            self.arm_q = arm_pose(g.job, pr)
-            gh.publish_feedback(ArmJob.Feedback(phase=g.job, progress=float(pr)))
-            time.sleep(0.05)
-        self.arm_q, self.arm_state = list(REST), 'IDLE'
-        gh.succeed()
-        return ArmJob.Result(success=True, reason='OK')
+    # [수정 2026-12-01] 작업 지시 24 mobile A-5 삭제: _arm_job(상태 두 줄 뒤
+    # _arm_forward 를 부르기만 함). 그 두 줄은 _arm_forward 맨 앞으로 옮김
 
-    # [수정 2026-11-20] 신규: 팔 작업을 서빙 팔의 실물 구동부로 넘김
+    # [수정 2026-11-20] 신규: 팔 작업을 /<robot>/serving_arm/arm_job 으로
+    # 넘김(받는 쪽은 실물 구동부 또는 대역 serving_arm_sim, [수정 2026-12-01]
+    # 작업 지시 24 C: 주석 정정)
     # (frybot_arm/master_controller 와 같은 방식)
     def _arm_forward(self, gh) -> ArmJob.Result:
         """팔 작업을 /<robot>/serving_arm/arm_job 으로 넘기고 결과를 돌려준다.
@@ -1729,16 +1802,17 @@ class MobileController(Node):
             팔의 결과. 구동부가 없거나 끊기면 ARM_OFFLINE, 목표를 받지
             않으면 REJECTED, 관제가 취소하면 CANCELED, 비상 정지면 E_STOP.
         """
+        self.arm_state, self.arm_task = gh.request.job, gh.request.task_id
         # [수정 2026-11-26] 서빙 팔 자세 연동: 펴기(HOME)가 돌고 있으면 끊고,
-        # 팔 구동부를 혼자 씀. 작업 결과로 arm_pose 를 갱신(성공: HOME 작업은
+        # 팔 구동부를 혼자 씀. 작업 결과로 arm_posture 를 갱신(성공: HOME 작업은
         # HOME, 그 밖은 REST. 실패·취소: UNKNOWN 이라 다음 주행 전에 접음)
         self.arm_preempt = True
         with self.arm_lock:
             self.arm_preempt = False
-            self.arm_pose = 'UNKNOWN'
+            self.arm_posture = 'UNKNOWN'
             result = self._arm_relay(gh)
             if result.success:
-                self.arm_pose = ('HOME' if gh.request.job == ARM_HOME_JOB
+                self.arm_posture = ('HOME' if gh.request.job == ARM_HOME_JOB
                                  else 'REST')
         self.arm_q, self.arm_state = list(REST), 'IDLE'
         if gh.is_cancel_requested:
@@ -1768,6 +1842,9 @@ class MobileController(Node):
 
         def feedback(fb) -> None:
             """팔 쪽 피드백을 관제 목표로 그대로 넘긴다."""
+            # [수정 2026-12-01] RViz 팔 모델(arm_q)을 진행률로 그림(예전에는
+            # 내부 대역만 그렸고, 실물로 넘기는 동안은 REST 고정이었음)
+            self.arm_q = arm_pose(gh.request.job, fb.feedback.progress)
             if gh.is_active:
                 gh.publish_feedback(fb.feedback)
 
@@ -1825,7 +1902,7 @@ class MobileController(Node):
         """실물 팔 구동부에 작업 하나를 보내고 끝날 때까지 기다린다.
 
         arm_lock 을 잡고 보냄(다른 팔 목표가 끝날 때까지 기다림). 결과로
-        arm_pose 를 갱신한다.
+        arm_posture 를 갱신한다.
 
         Args:
             job: ARM_REST_JOB 또는 ARM_HOME_JOB.
@@ -1847,7 +1924,8 @@ class MobileController(Node):
             goal = ArmJob.Goal(task_id=f'{self.rid}_{job.lower()}',
                                arm_id=self.rid, job=job, duration=0.0,
                                params_json='{}')
-            self.arm_pose = 'UNKNOWN'        # 보낸 뒤로는 팔이 움직일 수 있음
+            # 보낸 뒤로는 팔이 움직일 수 있음
+            self.arm_posture = 'UNKNOWN'
             sent = self.arm_cli.send_goal_async(goal)
             t0 = time.time()
             while not sent.done():
@@ -1877,7 +1955,7 @@ class MobileController(Node):
                 return 'STOPPED'
             r = done.result().result
             if r.success:
-                self.arm_pose = 'HOME' if job == ARM_HOME_JOB else 'REST'
+                self.arm_posture = 'HOME' if job == ARM_HOME_JOB else 'REST'
                 return 'OK'
             return r.reason or 'ARM_FAIL'
         finally:
@@ -1897,7 +1975,7 @@ class MobileController(Node):
                     or self.arm_state != 'IDLE')
 
         time.sleep(self.arm_home_delay)
-        if stop_if() or self.arm_pose == 'HOME':
+        if stop_if() or self.arm_posture == 'HOME':
             return
         why = self._arm_call(ARM_HOME_JOB, stop_if)
         if why not in ('OK', 'STOPPED'):
@@ -1959,22 +2037,56 @@ class MobileController(Node):
         self.pub_arm_js.publish(aj)
 
 
+# [수정 2026-12-05] 작업 지시 29 11.1(T-89): 종료 정리를 한곳에 모음
+def _on_exit(n: 'MobileController') -> None:
+    """종료 때 0 속도를 한 번 내고 마지막 자세·감시 요약을 남긴다.
+
+    컨텍스트가 살아 있고 cmd_vel 로 주행하는 구성(kinematic 이 아님)일 때만
+    0 속도를 낸다. 신호로 컨텍스트가 이미 내려갔으면 낼 수 없고, 그때의
+    정지는 pinky_driver 의 cmd_vel_timeout 이 맡는다. 자세 저장은 0 속도
+    발행이 실패해도 한다.
+
+    Args:
+        n: 끝나는 제어기 노드.
+
+    Raises:
+        RCLError: 컨텍스트가 살아 있는데 0 속도 발행이 실패했을 때.
+    """
+    try:
+        if n.drive != 'kinematic' and rclpy.ok():
+            try:
+                n.pub_cmd.publish(Twist())
+            except _rclpy.RCLError:
+                if rclpy.ok():
+                    raise
+    finally:
+        # [수정 2026-11-20] T-49: 끝날 때 마지막 자세 저장
+        if n.locz is not None:
+            n.locz.save(force=True)
+            # [수정 2026-11-20] T-52: 감시 요약 한 줄
+            if n.locz.p['monitor']:
+                n.locz.summary()
+
+
 def main():
-    """노드를 띄우고 6 스레드 실행기로 돈다. 끝날 때 마지막 자세 저장."""
+    """노드를 띄우고 6 스레드 실행기로 돈다. 끝날 때 정지·자세 저장."""
     rclpy.init()
     n = MobileController()
     ex = MultiThreadedExecutor(num_threads=6)
     ex.add_node(n)
+    # [수정 2026-12-05] 작업 지시 29 11.1(T-89): 신호로 컨텍스트가 내려간 길
+    # (ExternalShutdownException)도 받고, 종료 중 난 RCLError 만 정상 종료로
+    # 봄. 어느 길로 끝나도 0 속도(가능하면)·자세 저장·요약을 함
     try:
         ex.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
-    # [수정 2026-11-20] T-49: 끝날 때 마지막 자세 저장
-    if n.locz is not None:
-        n.locz.save(force=True)
-        # [수정 2026-11-20] T-52: 감시 요약 한 줄
-        if n.locz.p['monitor']:
-            n.locz.summary()
+    except _rclpy.RCLError:
+        if rclpy.ok():
+            raise
+    finally:
+        _on_exit(n)
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

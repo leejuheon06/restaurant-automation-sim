@@ -7,6 +7,7 @@ It only uses the same HTTP API as the real tablets plus /sim/customer_cmd for ph
 (걸어 나가기, 멈춰 서기)은 /sim/customer_cmd 토픽으로 world 에 보낸다.
 """
 import json
+import urllib.parse
 import urllib.request
 
 import rclpy
@@ -29,9 +30,15 @@ class CustomerUi(Node):
         # [수정 2026-11-25] I/F 정의서 v0.2 경로: /api/checkin·/api/order ->
         # /api/visits·/api/orders (이 UI 의 주문 경로도 웹과 같게 /api/orders)
         # /api/enter → web 의 /api/visits, /api/orders·/api/state·/api/layout
-        # 은 그대로 web_service 로 넘김. leave·straggle 은 아래 메서드
+        # ·/api/map([수정 2026-12-01] 작업 지시 24 C: 주석 정정: 12-01 추가) 은
+        # 그대로 web_service 로 넘김. leave·straggle 은 아래 메서드
         serve(port, get_package_share_directory('frybot_sim') + '/static',
-              get_routes={'/api/state': lambda q: self._get('/api/state'), '/api/layout': lambda q: self._get('/api/layout')},
+              # [수정 2026-12-01] /api/map: 실측 지도 매장 시뮬의 지도 그림
+              get_routes={'/api/state': lambda q: self._get('/api/state'),
+                          '/api/layout': lambda q: self._get('/api/layout'),
+                          '/api/map': lambda q: self._get(
+                              '/api/map?id=' + urllib.parse.quote(
+                                  q.get('id', '')))},
               post_routes={'/api/enter': lambda b: self._post(
                                '/api/visits', {'party_size': b['party_size']}),
                            '/api/orders':
@@ -52,9 +59,13 @@ class CustomerUi(Node):
     # 퇴장: mode 가 'walkout' 이면 버튼 없이 나감(world 에 알림), 아니면
     # 테이블 태블릿의 이용 종료(/api/end_use)
     def _leave(self, b):
-        if b.get('mode') == 'walkout':               # no button: the ceiling camera must notice the empty chairs
+        # [수정 2026-12-05] 문구 정정: 카메라 이름을 자리 점유 카메라로
+        if b.get('mode') == 'walkout':  # 버튼 없음: 자리 점유 카메라가 판정
             self.pub.publish(String(data=json.dumps({'cmd': 'walkout', 'visit_id': b['visit_id']})))
-            return {'ok': True, 'message': '손님이 버튼 없이 나갔습니다. 의자 QR 판정을 기다립니다.'}
+            # [수정 2026-12-05] 작업 지시 28 10.6: 의자 QR -> 자리 점유 카메라
+            return {'ok': True, 'message': ('손님이 버튼 없이 나갔습니다. '
+                                            '자리 점유 카메라 빈자리 판정을 '
+                                            '기다립니다.')}
         return self._post('/api/end_use', {'table_id': b['table_id'], 'source': 'TABLET'})
 
     # 안내 중 손님 멈춰 서기(on=True) / 다시 따라가기(on=False)
