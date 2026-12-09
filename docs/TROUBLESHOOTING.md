@@ -16,7 +16,7 @@
 새 항목은 이 파일 맨 아래에 추가합니다. 이 파일이 다시 커지면 오래된 번호부터 새 파일로 옮기고 위 표에 한 줄을 더합니다.
 
 - 환경: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic(gz sim 8), Nav2 Jazzy
-- 마지막 갱신: 2026-12-06(T-102 경량 시뮬 확인 추가. 2026-12-05: T-78~T-98 추가: 작업 지시 28 관리자 명령 target 검증, 10.2 결함 7건, 10.5 임무 거절·양보 상태, 10.7 막다른 곳 맞물림, 작업 지시 29 제어기 종료·대역 AI 프레임·관리자 화면·Gazebo 지도·DB 저장, 작업 지시 30 도킹 실패 재시도 경로, 작업 지시 31 전체 재개 범위, 작업 지시 32 전체 정지 뒤 조리 재개, 작업 지시 34 관리자 화면 테이블 이용 수, 작업 지시 35 조리 팔 생존 신호 오판(T-99)과 관리자 화면 조리 재시도·취소·팔 대기 자세 복귀 기능 기록, 작업 지시 36 출발 전 실패 뒤 홈 이탈(T-100), 작업 지시 37 정지·재시도 뒤 heading 잔여로 허가 없는 노드에서 경로 시작(T-101), 편집장 요청 안내 도착만으로 주문·조리가 열림(T-102))
+- 마지막 갱신: 2026-12-09(T-103 CCBS 공동 계획 반복 실패 수정·ccbs/cbs 분리·기본 플래너 ccbs. 2026-12-06: T-102 경량 시뮬 확인 추가. 2026-12-05: T-78~T-98 추가: 작업 지시 28 관리자 명령 target 검증, 10.2 결함 7건, 10.5 임무 거절·양보 상태, 10.7 막다른 곳 맞물림, 작업 지시 29 제어기 종료·대역 AI 프레임·관리자 화면·Gazebo 지도·DB 저장, 작업 지시 30 도킹 실패 재시도 경로, 작업 지시 31 전체 재개 범위, 작업 지시 32 전체 정지 뒤 조리 재개, 작업 지시 34 관리자 화면 테이블 이용 수, 작업 지시 35 조리 팔 생존 신호 오판(T-99)과 관리자 화면 조리 재시도·취소·팔 대기 자세 복귀 기능 기록, 작업 지시 36 출발 전 실패 뒤 홈 이탈(T-100), 작업 지시 37 정지·재시도 뒤 heading 잔여로 허가 없는 노드에서 경로 시작(T-101), 편집장 요청 안내 도착만으로 주문·조리가 열림(T-102))
 
 | # | 문제 | 상태 |
 |---|---|---|
@@ -122,6 +122,7 @@
 | T-100 | 출발 전에 실패한 경로(팔 접기 ARM_OFFLINE)로 보류된 임무를 취소하자 로봇이 홈(H1)에서 B5 쪽으로 약 15 cm 나갔다가 다시 도킹(3차 연동테스트 1회차 B-13, 작업 지시 36) | 수정(fleet_core `on_route_result`). 재시도하지 않는 실패에서 보고 위치가 출발 노드에서 off_node_dist 안이면 heading 을 지우고 허가한 노드 락을 풂. 단위 5건(수정 전 4 실패), 경량 시뮬 v07 취소 뒤 이동 0.0 cm·복귀 경로 없음(수정을 끈 실행은 B5 에서 시작하는 복귀 경로). 실기기 확인 필요 |
 | T-101 | 허가 직후·출발 전에 비상 정지(또는 일시 중단)된 로봇이 취소·재개 뒤 새 임무를 받으면 경로가 허가만 받은 노드(B5)에서 시작해 락도 허가도 없이 그 노드로 감. 재시도 이유(REJECTED 등)·해제 직후 E_STOP·ESTOP→RESUME 도 재시도 경로가 그 노드에서 시작(작업 지시 36 4절, 작업 지시 37) | 수정(fleet_core). T-100 판정을 `_settle_on_node` 로 모아 `_start_move` 에서도 부름(위치 보고가 오래됐거나 위치 추정 중이면 판정 안 함, 몸이 걸친 노드 락은 남김). 단위 10건(수정 전 7 실패), 경량 시뮬 v07 정지→취소→재개→새 임무 경로 H1 시작·허가 뒤 이동(수정을 끈 실행은 `['B5']` 경로로 허가 없이 이동), demo 완료 10/중단 0. rush 판정 같음(ccbs 5개 조합 수치만 바뀜). 실기기 확인 필요 |
 | T-102 | 안내 로봇이 테이블 정지 노드(B2)에 도착(GUIDE ARRIVED)하자마자 테이블이 이용 중(IN_USE)이 되어, 자리 점유 0 인데도 테이블 메뉴가 열리고 주문이 받아져 COOK(웍질)이 시작됨. 3차 촬영 SEATED 16:38:24.719 → ORDER 16:38:25.268 → COOK_STEP 16:38:25.377 KST(편집장 요청) | 수정(restaurant). 도착 뒤 테이블은 ASSIGNED(착석 확인 대기)로 두고, 도착 뒤 받은 자리 점유 '사람 있음'이 `occupancy_hold_sec`(3초) 넘게 끊김 없이 이어지거나 관리자 `SEAT_CONFIRM` 이 와야 IN_USE. 확인 전 주문은 거절(`ORDER_REJECT` seat_unconfirmed). 테이블 화면은 "자리에 앉아 주세요", 관리자 화면에 착석 확인·이용 종료 버튼. 새 단위 7건(수정 전 7 실패), 전체 459 passed, rush 판정·수치 같음. 경량 시뮬 demo(proto·v07)·관측 없음+관리자 확인 통과(12-06). 화면 표시·실기기 확인 필요 |
+| T-103 | 기본 플래너를 ccbs 로 바꾸자 rush·normal 판정 실패(의도된 대기 21초). CCBS 공동 계획의 16%가 같은 충돌을 되풀이하다 탐색 상한에 걸려 혼자 계획한 SIPP 로 넘어감(출발 노드 제약을 하위 SIPP 가 grace 로 무시, 충돌 판정과 제약 범위 불일치) | 수정(planners/ccbs.py 신규, sipp `start_limit`, cbs.py 는 순수 CBS 로 다시 씀, ccbs 대기 상한 벌점 + 20초 넘는 대기 해 거절). 공동 계획 성공 789/937 → 932/932, 가상 매장 6조건·v07 30회 ccbs 모두 통과. 기본 플래너 ccbs. 경량 시뮬 demo(proto·v07) 완료 10/중단 0. 실기기 확인 필요 |
 
 ## 구성 변경 이력
 
@@ -2180,3 +2181,40 @@ self._confirm_seat(t, 'OCCUPANCY')
   - `20261206_02_seat_confirm_v07_demo`(`map_id:=test_map_v07` demo): 같은 순서(확인 6.0~6.4초). 확인 대기 테이블마다 `/api/orders`로 직접 보낸 주문 3건이 모두 "착석이 확인된 뒤에 주문할 수 있습니다."로 거절되고 `ORDER_REJECT seat_unconfirmed occupied=0` 기록, COOK 은 주문 음식 수(4)만큼만. 임무 완료 10·중단 0.
   - `20261206_03_seat_confirm_admin_no_occupancy`(`sim_occupancy:=false`, 손님 1팀 수동): 도착 직후·30초 뒤 주문 모두 거절(`no observation`), 다른 테이블 `SEAT_CONFIRM` 거절, 관리자 `SEAT_CONFIRM` 뒤 IN_USE·COOK 0, 그 뒤 주문에서만 COOK 1.
 - 화면(테이블·관리자·손님 시뮬레이터) 표시는 브라우저로 보지 않음(확인 필요). 실물 자리 점유 카메라가 로봇·안내 중 손님을 '사람 있음'으로 보는 경우와 확인까지 걸리는 시간은 실기기 확인 필요.
+
+## T-103 CCBS 공동 계획이 같은 충돌을 되풀이해 16% 실패, 혼자 계획한 SIPP 로 넘어가 21초 대기 (2026-12-09)
+
+### 증상
+
+- 기본 플래너를 ccbs 로 바꾸고 `fleet_bench --scenario rush --check` 를 돌리자 ccbs 만 실패(의도된 대기 20초 1건, 최대 21.6초). 시드 10개로 늘리면 rush·normal(ideal) 에서 ccbs 가 실패(1건·2건)하고 normal/ideal 은 sipp 보다 전체 소요가 22.8초 길었음.
+- 20초를 넘긴 3건(rush 시드 2, normal 시드 5·7) 모두 한 로봇이 옆 노드(N153_28, N153_50)에 비켜 서서 맞은편 로봇이 통로를 다 지날 때까지 21.3초 기다린 계획(kind `plan`).
+
+### 원인
+
+- 그 계획은 CCBS 해가 아니라 CCBS 실패 뒤 대체로 쓴 SIPP(혼자 계획) 결과. rush 시드 2 에서 공동 계획 61번 중 17번, 시나리오 3종 x 5시드에서 937번 중 148번(16%)이 탐색 상한(120 노드)에 걸려 실패. 상한을 5000 노드·3초로 늘려도 같음.
+- 실패한 호출은 같은 충돌 하나(예: pinky1 x pinky2 @N101_28)를 400번 펼쳐도 그대로였음. 한쪽 가지의 제약이 그 로봇의 **출발 노드**에 걸렸는데, 하위 SIPP 는 출발 노드가 이미 겹치면 물러날 시간(grace 3초, `base.start_interval_end`)을 주도록 되어 있어 제약을 무시하고 같은 경로를 돌려줌. 비용이 같은 그 가지가 계속 먼저 뽑혀 상한까지 반복.
+- 한쪽 가지는 충돌한 노드가 아니라 상대 노드(가까운 노드일 수 있음)에 제약을 걸고 확장 범위도 가지마다 달라, 충돌 판정과 제약이 같은 점유를 가리키지 않았음.
+- 실패 뒤 대체 계획에는 sipp 모드의 보조(`_yield_instead`, `not self.planner.joint` 조건)가 없어 긴 대기가 그대로 남음.
+
+### 수정
+
+- `planners/ccbs.py` 신규(CCBS = CBS + SIPP). 충돌 판정과 제약을 같은 규칙으로 맞춤: 점유는 base.py 락 규칙(앞 노드 출발 ~ 다음 노드 도착), 충돌은 같은·가까운 노드 + pad 겹침, 가지 제약은 "그 로봇이 자기 노드를 상대 점유 ± pad 동안 비움". 출발 노드 제약은 `SippPlanner.plan(start_limit=)` 로 넘겨 grace 없이 지킴. 지금 서 있는 노드를 지금 비우라는 제약은 해 없음으로 가지를 버림.
+- `planners/sipp.py`: `plan()` 에 `start_limit`(기본 INF, 예전과 같음).
+- `planners/cbs.py` 는 순수 CBS(Sharon 2015)로 다시 씀: 0.5초 시간 격자 A* 하위 탐색, (노드, 칸) 제약, SIPP 쓰지 않음. 이름 `cbs` 로 새로 등록(비교용). 이전 파일은 `archive/sim_runs_2026-12-09/planner_compare/cbs_before_20261209.py.orig`.
+- 기본 플래너는 sipp 그대로(12-09 잠시 ccbs 로 바꿨다가 되돌림).
+
+### 검증
+
+- 새 `test_joint_planners.py` 5건(start_limit 기본값 동일, 출발 노드 제약 즉시 → None, 나중 제약 지킴, ccbs·cbs 마주 오는 두 로봇 해·충돌 없음). `frybot_control` pytest 249 passed.
+- 공동 계획 성공률(rush·normal·bottleneck x 5시드): ccbs 789/937 → 932/932. cbs(순수) 756/948(실패 20.3%, 칸 하나씩 막는 CBS 특성).
+- `fleet_bench --check`(min_cost_eta_rh, 기준선 sipp), 수치는 `archive/sim_runs_2026-12-09/planner_compare/bench_sipp_ccbs_cbs.txt`:
+  - 가상 매장 6조건(시나리오 3 x 시간 모델 2, 시드 10): ccbs 6/6 통과, sipp 4/6(rush·bottleneck measured 실패), cbs 3/6.
+  - v07 moves measured 시드 30: sipp·cbs 통과, ccbs 실패 1건(시드 28, 대기 25초). CCBS 가 해를 제대로 찾았고, 도착 시각 합을 줄이려 한 대를 오래 세운 계획. CCBS 비용에 대기 한 번 상한이 없어서이며 남은 과제.
+- 경량 시뮬·Gazebo 는 돌리지 않음(기본값 결정 뒤 확인). 실기기 확인 필요.
+- 추가(같은 날): ccbs 비용에 대기 상한 벌점(한 노드 대기 20초 초과 1초당 10초)을 넣음(`wait_limit`, `wait_penalty`, 순수 CCBS 와 다른 frybot 변형). 같은 비교에서 ccbs 수치가 벌점 전과 같았음. v07 시드 28 은 A5-C3-B5-H1 한 줄 통로에서 pinky2 가 B5 에 계속 머물(hold INF) 예정이라 pinky1 이 먼저 지나가야 하고, pinky2 가 옆 H2 로 물러났다 돌아오는 해는 SIPP 가 출발 노드 재진입을 허용하지 않아(`ivals[start]` 첫 구간만) 만들 수 없음. 남은 해가 27초 대기뿐이라 벌점으로 바뀌지 않음. 재진입을 허용하는 실험은 v07 을 통과시키지만 다른 조건(rush/ideal, bottleneck/measured)에서 새 실패가 생겨 반영하지 않음. 수치 `bench_sipp_ccbs_cbs_penalty.txt`.
+- 최종 수정(같은 날): 충돌 없는 해라도 한 노드 대기가 `wait_limit`(20초)를 넘으면 바로 쓰지 않고 상한 안에서 다른 해를 더 찾고, 끝까지 없으면 None 을 돌려 SIPP 로 혼자 계획하게 함(`plan_joint`). 거절 대신 그 해를 끝내 쓰는 변형은 v07 시드 28 이 그대로 실패해 버림. 새 단위 1건(`test_ccbs_rejects_long_wait`), `frybot_control` pytest 251 passed.
+- 최종 비교(`bench_final_ccbs_reject.txt`): ccbs 가상 매장 6조건·v07 moves measured 30회 모두 통과(v07 최대 대기 13초, 전체 소요 중앙값 sipp 와 같음). 가상 매장에서 sipp 대비 전체 소요 중앙값 rush -19.9/-56.4초, normal +13.2/-31.8초, bottleneck -13.8/-39.6초(ideal/measured). sipp 는 rush·bottleneck measured 실패, cbs 는 3조건 실패.
+- 기본 플래너를 ccbs 로 바꿈(planners/__init__.py, task_manager_node.py, sim·real·gazebo 런치).
+- 경량 시뮬(`sim.launch.py rviz:=false` + `scenario --scenario demo`, 플래너 인자 없이 기본값): `runs/20261209_01_ccbs_proto_demo` 임무 완료 10/중단 0, 공동 계획 25/실패 0, 계획 실패 0. `runs/20261209_02_ccbs_v07_demo`(`map_id:=test_map_v07`) 완료 10/중단 0, 공동 계획 28/실패 0, 계획 대기 최대 14.7초. Gazebo·실기기는 확인하지 않음(실기기 확인 필요).
+- Gazebo(`gazebo.launch.py rviz:=false`, 기본 플래너 ccbs, `runs/20261209_03_ccbs_gazebo_demo`) demo: 시나리오 완료, 임무 완료 10, 공동 계획 66/실패 0, 계획 실패 1, 통행 허가 대기 최대 24.3초, stalls 27(경량 시뮬보다 큼, 같은 조건 sipp Gazebo 비교는 안 함). 중단 5건은 시험 중 보낸 정지 명령(개별 ESTOP 1, PAUSE 1, ESTOP ALL 3대)으로 생긴 것이며 모두 재개 뒤 완료.
+- 같은 실행에서 관리자 명령 확인: 개별 ESTOP(5초간 이동 0, 임무 SUSPENDED E_STOP) → RESUME(멈춘 단계부터 재개), PAUSE(이동 0, PAUSED) → RESUME, ESTOP ALL(3대 이동 0, all_stopped) 중 개별 RESUME 거절 → RESUME ALL(3대 재개). GO_HOME 은 임무 중 로봇을 설계대로 거절했고, 대기 로봇은 1대(61초)·ALL(61초) 모두 홈 도착. 실기기 확인 필요.
