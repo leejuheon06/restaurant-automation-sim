@@ -473,7 +473,7 @@
 | Q5 | 옛 지도 `test_map_v002`, `test_map_v03` | 매장이 11-26에 바뀜 |
 | Q6 | `scripts/agent_panel.py`, `claude_statusline_dump.py` | 로봇 코드와 무관. Claude 설정이 경로를 부르므로 저장소 밖으로 이동 |
 | Q7 | `scripts/gz_compare.sh`, `relocalize.py` | 참조 없음, 임시 도구 |
-| Q8 | I/F v0.2 → v0.3 이름 왕복 이력 주석(약 110줄) | 수정 표기 규칙의 예외 승인 |
+| Q8 | I/F v0.2 → v0.3 이름 왕복 이력 주석(약 110줄) | 종결(2026-12-09, 작업 지시 39): 예외 승인 후 이름 왕복 이력 주석 정리 |
 | Q9 | 런치가 넘기지 않는 노드 파라미터(약 45개), `FleetCore` 생성자 인자 11개, `drivers:=pinky_pro`, `navigator.launch.py`의 `mode:=sim`, `docking_candidates` 키, `/api/layout`의 안 읽는 키 | 외부에서 쓰는지 |
 
 
@@ -589,3 +589,133 @@
 - R05-05·06: 결정(2026-12-05, 사용자) A — `RESUME ALL`은 조리를 자동 재개하지 않고 보류로 남김(알람에 팔 자세·주걱·접시 확인 안내, 사람이 확인 뒤 `RETRY_TASK` 또는 `CANCEL_TASK`). 전체 정지로 보류된 사이 도착한 성공 결과는 버리지 않고 공정 번호에 반영. 공정별 이어 하기 동작(B)은 실기기 양팔 조리가 안정된 뒤 따로 검토. 작업 지시 32로 조치(2026-12-05, T-97)
 - R05-11: 보류(2026-12-05, 사용자) — 실제 자리 점유 카메라와 실기기로 확인하면서 결정
 - 나머지 R05-07~10, 12~18과 낮음 항목: 미정
+
+
+## 2026-12-09 전체 리뷰 (API 연결 점검 포함, 작업 지시 38)
+
+사용자 요청(backend·frontend·DB와 frybot 패키지의 API 연결 확인, frybot 코드 전체 리뷰, 불필요한 코드·주석 정리, 이전 리뷰 미해결 항목 재검토)으로 `src/frybot` 전체와 `backend/`·`frontend/src/api`·`api/openapi.yaml`을 읽었습니다. 리뷰는 읽기 전용 네 묶음(관제 코어, 매장 상태·웹·인터페이스·음성, 로봇·기동·scripts, 조리 팔·시뮬·AI)이었고 이 절에는 발견만 적습니다. 정리(참조 0건 코드, 틀린 주석)는 작업 지시 38로 부장이 했고 결과는 `archive/sim_runs_2026-12-09/20261209_wo38_REPORT.md`에 있습니다. 결함은 고치지 않았습니다. `[안전]`은 실물이 움직이는 쪽입니다. 줄 번호는 리뷰 시점 값입니다.
+
+근거 표기: "실행 확인"은 경량 시뮬(`archive/sim_runs_2026-12-09/20261209_91_api_check_sim`)에 HTTP로 직접 보낸 결과, "읽어서 확인"은 코드 경로 추적입니다. FastAPI(backend)는 이 PC에 docker·pymysql이 없어 띄우지 못했고 MySQL도 붙지 않았습니다(backend 쪽은 모두 읽어서 확인).
+
+읽지 못한 범위: `planners/rmf.py`·`rmf_bridge`·`rmf_task.py` 본문, 시험 파일 대부분(이름·참조만), IK 경로(`choreography`·`cook_cell`·`kinematics`·`wok_toss`)의 수치, URDF, `frontend` 화면 코드(`src/api`만), backend `db/init` SQL 본문, scripts의 그림·녹화 도구.
+
+### API 연결 (backend·frontend·DB ↔ frybot)
+
+| 구간 | 상태 | 근거 |
+|---|---|---|
+| frontend → backend(FastAPI :8000, vite `/api` 프록시) | 연결됨: `GET /health, /menu, /tables, /visits/{id}/status, /admin/overview`, `POST /visits, /orders, /visits/{id}/end`, 관리자 조작(시뮬 모드만) | `httpApi.ts`, `adminHttp.ts`, `main.py`. `npm test` 58 passed(목업·계약) |
+| frontend → backend 미구현 | `POST /staff-calls`, `GET /admin/events`, `GET /admin/replay`, WebSocket `/ws`(화면은 폴링으로 대체) | `main.py`에 경로 없음(rg 0건). openapi의 `[제안]` 경로 |
+| backend → MySQL | 연결됨(pymysql, `web_request` 표로 요청 키 중복 방지) | 읽어서 확인 |
+| backend → ROS(`web_service` :8080) | **주문 두 경로만**: `POST /api/orders`(관제 승인 뒤 DB 저장), `GET /api/order-state`(상태 동기화). `FRYBOT_ROS_WEB_URL`을 줄 때만 | `main.py:91-151, 369-386` |
+| backend → ROS 없음 | 방문 접수(`/api/visits`)가 `CheckIn`을 부르지 않아 안내 로봇이 가지 않음. 이용 종료가 `EndUse`를 부르지 않아 회수가 나가지 않음. 관리자 조작은 시뮬 모드가 아니면 503. 관리자 현황의 `robots`·`tasks`·`alarms`는 빈 목록, `ros_connected`는 늘 false. 음성 주문(`/voice/command`)은 DB에만 주문을 넣고 조리 요청이 없음 | `main.py:233-254, 322-347, 396-416, 430-469, 475-497` |
+| 방문 매핑 | 웹 방문 ↔ 관제 방문을 환경 변수 `FRYBOT_ROS_VISIT_BINDINGS`(JSON)로 사람이 넣음. 관제를 재시작하면 세션이 바뀌어 다시 넣어야 함 | `main.py:104-113`, `backend/README.md` |
+| ROS → backend | `frybot_voice` `server_bridge`의 `POST /voice/command` 하나(선택 노드, `/voice_command`를 내는 노드는 작업 공간에 없음) | `server_bridge.py` |
+| ROS → MySQL | 없음. 관제는 실행 폴더 SQLite(`db.py`)만 씀. MySQL의 `robot`·`task`·`incident`·`vision_result`·`event_log`(관제분)에 쓰는 코드 없음 | rg `pymysql\|mysql` src/frybot → 0건 |
+| ROS 쪽 주문 API | 동작함(실행 확인): 세션 조회, 착석 확인 전 주문 거절, 같은 키 재전송은 같은 주문 번호(ORDER 1건), 내용 다른 같은 키·다른 세션·다른 방문·세션 없는 키 거절, 상태 `COOKING → SERVING → COMPLETED` | 위 실행 폴더 `events.csv` |
+| CI(`.github/workflows/frybot-ci.yml`) | Python 문법 검사 대상이 `backend frybot`인데 이 작업 공간의 ROS 코드는 `src/frybot`. pytest·colcon 빌드 없음 | 읽어서 확인(팀 저장소 배치 기준으로 보임, 확인 필요) |
+
+- 발견(R09-01, 중간): "전부 API로 연결"은 아님. 손님 화면(React)으로 접수하면 MySQL에만 방문이 생기고 로봇은 움직이지 않음. 주문만 관제로 가며 그것도 방문 매핑을 손으로 넣어야 함. 접수·종료·관리자·현황·음성 주문 연동과 방문 자동 매핑이 남은 작업
+- 발견(R09-02, 중간): 주문 상태 동기화가 조회 경로 안에 있어, 관제가 꺼지거나 재시작(세션 변경)하면 미완료 연동 주문이 있는 방문 상태·관리자 현황 조회가 통째로 503(`main.py:136-142`). 없는 주문은 `status=''`로만 와서 구분 못 함. backend가 읽는 `delivery_step`·`READY`·`ARRIVED`는 관제가 내지 않음(관제 주문 상태는 `ORDERED`·`COOKING`·`SERVING`·`COMPLETED`·`ON_HOLD`·`CANCELED`)
+- 발견(R09-03, 낮음): `web_service`가 주문 응답에 `replayed`와 거절 종류를 싣지 않아 backend는 세션 변경·착석 미확인·수량 초과를 모두 409 `VISIT_NOT_ALLOWED`로 돌림. 형식 오류(`qty` 문자, `table_id` 누락)는 500 → backend 503 → 화면이 같은 요청을 계속 재전송(실행 확인: `qty:'abc'` → 500). backend는 수량 2^31까지 받고 관제는 `max_qty`에서 거절
+- 발견(R09-04, 낮음): 주문 중복 방지에 단위 시험 없음, `order_requests`가 방문이 끝나도 지워지지 않음, 재전송 판정이 노드와 모델 두 곳(`central_control_node.py:322`, `restaurant.py:185-189`)
+
+### 새 결함
+
+관제 코어
+- 발견(R09-05, 중간, 실기기 미검증): 공동 계획(`_plan_joint`, `fleet_core.py:1923-1942`) 대상이 `not estop and (route or pending_goal)`뿐이라 오프라인·보류 임무·양보 대기 로봇에도 새 경로를 채택시키고 `_adopt`가 `yield_to`를 지움. 단독 재계획 경로는 거르는데 이 경로는 안 거름. T-103으로 `ccbs`가 기본이 되어 실기기 기본 동작. `set_planner`(`:481-494`)도 같은 뿌리. 읽어서 확인
+- 발견(R09-06, 중간): `ccbs`·`cbs`의 탐색 중단이 벽시계 0.25초라 같은 입력도 PC 부하에 따라 공동 계획 성공·실패가 갈릴 수 있음(R5-9 취지와 다름). `test_determinism.py`는 `sipp`·`independent_astar`만, 플래너를 명시한 시험은 전부 `sipp`, `_plan_joint`를 겨냥한 단위 시험 없음. `test_joint_planners.py:76-86, 103-109`는 해가 `None`이면 아무것도 확인하지 않고 통과
+- 발견(R09-07, 중간, [안전], 확인 필요): 팔 결과에 목표 식별이 없어(`on_arm_result`, `fleet_core.py:2480-2533`) `ARM_TIMEOUT`·`COOK_STOP_WAIT` 뒤 재시도한 임무에 옛 목표의 늦은 성공이 오면 진행 중 공정을 건너뛰고 다음 팔 작업이 나갈 수 있음. 실물 팔의 취소 뒤 결과 지연은 실기기 확인 필요
+- 발견(R09-08, 중간, 확인 필요): `task_manager_node`의 `send_route`·`arm_job`에 액션 서버 준비 확인과 수락 대기 제한이 없음(조리 팔만 F7 제한). `_ai`(`:302-308`)가 `d['decision']`을 검증 없이 읽어, 키가 빠진 `DONENESS`가 오면 구독 콜백 예외(:8100은 인증 없음, R7-1)
+- 발견(R09-09, 낮음): 개별 `RESUME`이 서 있지 않은 로봇에도 적용되고 보류 임무를 사유와 무관하게 재개(R05-03은 `RESUME ALL`만 고침, `:3123-3131`). `avoid_node` 우회 계획에만 `overhead`가 빠짐(`:1364-1365`). `_yield_instead`는 `not planner.joint` 조건이라 기본 `ccbs`에서 실행되지 않음(의도 확인 필요)
+
+- 발견(R09-24, 낮음~중간, 2026-12-10 추가): 임무를 마친 로봇이 같은 자리(예: 조리대 `D1_STOP`)에서 시작하는 다음 임무를 받을 수 있는데도 노드를 한 번 빠져나갔다가 다시 들어옴(조리대는 재도킹까지). 알고리즘(비용·재배정 기준)이 아니라 처리 순서 문제. 그 임무는 로봇이 바쁠 때 다른 로봇에 먼저 배정돼 있고, 방금 빈 로봇으로 넘기는 재배정 비교는 `rebalance_period` 2초마다만 도는데(`_schedule`), 홈 복귀는 `TASK_DONE`과 같은 순간에 계획돼(`_run_phase` → `_return_home`) 다음 주기에 바로 허가가 나감(`_drive`). 허가받은 구간은 끝까지 가야 함. 근거: 경량 시뮬 `archive/sim_runs_2026-12-10/20261210_01_ccbs_v07_demo` 3건(`TASK_DONE` 0.00 → `ZONE_GRANT RETURN` 0.04~0.06초 → `TASK_ASSIGN` 1.6~2.9초, 그 임무의 대기 13~27초). 아무에게도 배정되지 않은 대기 임무는 배정이 허가보다 먼저 돌아 해당 없음(`r.node == goal and not r.heading` 분기). 사용자가 본 실행은 확인하지 못함(확인 필요)
+  - 수정안(미적용, 사용자 결정 대기): 2초 주기는 그대로 두고 임무가 `DONE`이 되는 순간 재배정 비교를 한 번 더 돌림(`_last_rebalance`를 되돌려 다음 주기의 `_schedule`이 `_drive`보다 먼저 비교). 넘기는 기준(이득 5초 초과, 배정 뒤 6초, 최대 2회)은 그대로. `fleet_core.py` 한 곳, 로봇 재배포 없음. 수정해도 남는 경우: 로봇이 떠난 직후 음식 완료, 배정 뒤 6초 이내·두 번 넘긴 임무, 이득 5초 이하(이것들은 기준 자체를 바꿔야 함). 확인할 것: 재배정 시각이 바뀌어 `fleet_bench`·시뮬 결과가 이전과 달라지므로 완료 수·대기·최소 간격을 전후 비교, `ccbs`에서 비교 한 번이 관제 주기 0.1초를 넘기는지 측정. 대안(복귀 허가를 2초 늦춤)은 모든 홈 복귀가 느려져 권하지 않음. 권장 시점은 4차 실기기 시험 뒤
+
+매장 상태·웹·음성
+- 발견(R09-10, 중간): `POST /api/end_use`는 접근 통제 밖인데 본문의 `source`를 그대로 넘김. 같은 망의 기기가 `source:"ADMIN"`을 보내면 미전달 음식의 COOK·SERVE가 취소되고 이용이 강제 종료(`web_service_node.py:342-346`, `restaurant.py:262-275`). 읽어서 확인
+- 발견(R09-12, 중간): 음성 `('SERVE','ARRIVED') → serve_arrive`는 발화하지 않음. 관제의 SERVE 이벤트는 `LOADED`·`SERVING`·`DELIVERED`뿐(`central_control_node.py:387-391`). README 정정함
+- 발견(R09-13, 중간, 실기기 확인 필요): `frybot_voice`가 FryBot 런치와 맞지 않음. `arrival_monitor`는 전역 `/tf`의 `map→base_link`를 보는데 로봇 TF는 `/{pinky}/tf`·`base_footprint`. `voice_player`는 절대 이름 `/set_emotion`을 부름. `server_bridge`는 JSON이 아닌 입력·응답에 콜백 예외로 죽을 수 있음. 목록 밖 문장은 타이머 콜백에서 TTS를 동기 호출. 이유 없는 `except Exception` 4곳, `package.xml`에 `launch`·`launch_ros` 없음
+- 발견(R09-14, 낮음): `/frybot/event_log`에 dict가 아닌 JSON이 오면 콜백 예외(`central_control_node.py:400-405`). `ceiling_locator_node`가 순회 중 `self.status`를 다른 스레드가 바꿈, 기준 화면 갱신이 카메라 락을 잡고 1초 잠(`:92, 97, 183-187`). 테이블 화면에 `WAIT_EMPTY_COLLECT`·`WAIT_EMPTY_RELEASE` 문구 없음(`table.html:160`). `GetOrderState` 서비스만 콜백 그룹 없음
+
+로봇·기동
+- 발견(R09-15, 낮음~중간, [안전], 확인 필요): `mobile_controller`의 관제 생존 판정이 벽시계 `time.time()`(`:519, 527-529`, 파일 전체 49곳, monotonic 0). Pi 시계가 뒤로 보정되면 `WAIT_FMS`가 그만큼 늦음. `fms_watch.py`·`pinky_driver`는 monotonic
+- 발견(R09-16, 낮음, [안전]): `_blocked_backoff`가 거리를 오도메트리로만 재서 오도메트리가 멈추면 4초 × 0.05 m/s = 20 cm까지 물러남(`:1244-1315`). 전진 도킹 지도에서 `_creep` 후진에 뒤 라이다 검사 없음(`:1566-1593`, 지금 실기기 지도는 후진 도킹이라 v04·v05·proto 해당)
+- 발견(R09-17, 낮음~중간): `auto_localize._run` 스레드가 지도 로드 예외만 잡아, 다른 예외로 죽으면 `LOCALIZING`에 남고 관제가 그 로봇을 계속 제외(`:206-253`). `_arm_forward`가 예외로 끝나면 `arm_state`가 돌아오지 않아 이후 경로를 `ARM_BUSY`로 거절(`mobile_controller.py:1805-1828`)
+- 발견(R09-18, 낮음): `robot_remote` traceback 두 곳(host 없는 로봇, `--mount`에 꺼진 로봇)과 `--check`가 `MISSING`이어도 `OK`. `scripts/ceiling_locate.py`의 기본 장치가 `/dev/video0`(내장 웹캠, F5에서 빠짐). `scripts/relocalize.py`는 지도가 v001 고정. `serving_arm_driver`·`aruco_dock_detector`·`pinky_battery`의 `main`이 SIGTERM을 받지 않음. `pinky_driver` 모터 읽기 실패 경고가 30 Hz
+
+- 발견(R09-23, 낮음, 확인 필요): `scripts/stop_all.sh`가 경량 시뮬 런치를 찾지 못함. 이번 리뷰의 두 실행(`20261209_91`, `20261209_92`)에서 `ROS_DOMAIN_ID` 74·73·0 모두 "끌 FryBot 런치 없음"이 나와 런치 프로세스에 직접 SIGINT를 보내 껐음. 원인은 확인하지 않음(런치 프로세스의 도메인 환경과 비교 기준이 어긋나는 것으로 추정)
+
+조리 팔·AI·시뮬
+- 발견(R09-19, 중간, [안전], 확인 필요): Master가 작업 중 꺼지면 이미 보낸 하위 목표를 취소하지 않음(`master_controller.py:739-749`). 구동부는 task_manager 생존 신호만 보므로 받은 구간을 끝까지 재생하고 시간표의 뒤 작업은 나가지 않아 한 팔만 움직일 수 있음
+- 발견(R09-20, 중간, [안전], 확인 필요): 한 팔 경로(`_execute`, `:287-293`)에는 "팔 노드 사라짐" 검사가 없어 구동부가 죽으면 Master가 무기한 대기(양팔 경로에는 있음). 양팔 구간에서 한 팔이 거절되면 다른 팔 취소 결과를 기다리지 않고 실패를 돌려줌(`:546-548`). Master의 생존 신호 구독이 실행 콜백과 같은 그룹(구동부는 T-99로 분리)
+- 발견(R09-21, 중간, 실기기 확인 필요): `guest_tracker`가 고정한 추적 번호를 놓치면 안내가 끝날 때까지 `visible=False`(다시 고정하는 길 없음, 로봇은 서는 쪽, `:168-188, 443-452`). `--view-port 0`이면 `/guides` 수신도 꺼짐
+- 발견(R09-22, 낮음): `occupancy_cam`이 관제가 꺼져 있으면 매초 최대 3초 멈춤, 구역 파일 형식 오류에 traceback 종료, 사람 수가 1↔2로 흔들리면 값이 확정되지 않음. `cook_arm_driver._wait`가 각도 `None` 연속을 `ARM_TIMEOUT`으로 보고. `params_json`이 dict가 아니면 Master·`arm_controller`도 예외(R05-09 (b)와 같은 뿌리)
+
+### 이전 발견 재검토
+
+| ID | 상태 | 근거(지금 위치) |
+|---|---|---|
+| R16-05(slots·`_rank`), R16-10, R16-11, R16-14, R16-26, R16-40, R16-44, R5-2, R5-12, 12-01 busy 경쟁, ai_server KeyError | 해결됨 | `_cook_return_slots`, `on_task_rejected`, `_admin_table`, upsert(T-94), `FmsWatch`(T-80), T-91, T-93, `ESTOP ALL`, `_adopt`, T-81, T-90 |
+| R16-21 | 달라짐 | 남은 거리가 `dock_arrive_tol` 초과면 `DOCK_BLOCKED`(T-83). 허용 거리 안의 "스캔 없음 → 도착"은 남음 |
+| R05-11 | 달라짐(보류 유지) | "도착 뒤 못 앉음"은 착석 확인(T-102)이 막음. 식사 중 8초 비움은 그대로 |
+| R5-5 | 달라짐 | 기본 `ccbs`에서 `_yield_instead` 미실행, 1.4배·0.4 m 기준은 `_make_way`·`_long_way`에만 |
+| R1-5, R16-29, R16-45, R16-47, R16-41 | 일부 해결 | `_on_exit`(컨텍스트가 살아 있을 때만 0 속도), 초기화 실패 `terminate` 두 번, 임시 폴더만 해결, docstring만 정정, `STALL`만 삭제 |
+| R16-02, R16-04, R16-06, R16-16, R16-17, R16-18, R5-13, R05-08, R05-15, R05-16, `_clear_dead_end` goal | 여전함 | `fleet_core.py:2381-2395, 3132-3171, 1909-1919, 1236-1243, 2408-2420, 3576-3579, 1768-1771, 1744`, `sipp.py:50`, `schedulers/__init__.py:136-141`, `offline_bench.py:929-933` |
+| R05-07 | 조리 해결, 서빙 팔 여전함 | 서빙 팔은 재개 직후 바로 `arm_job`, 늦은 `E_STOP` 결과 처리 없음 |
+| R16-12, R16-13, R7-1(:8100), R05-12, R05-13, R05-14, R16-46 | 여전함 | `central_control_node.py:360, 422-423, 498`, `restaurant.py:687-695, 783-789, 407-410, 483-491`, `web_service_node.py:301-310` |
+| R05-17 [안전] | 여전함 | `admin.html:207-216` `pointerdown` 즉시 전송, 재개·비상 정지 등에 확인 없음 |
+| R1-6, R16-20, R16-22 [안전], R16-23, R16-24, R16-25, R16-27, R16-28, R05-02, R2-3 | 여전함 | `mobile_controller.py:761, 1502-1508, 1488, 1393, 415-418, 236`, `auto_localize.py:415, 423`, `pinky_battery.py:24` |
+| R05-09 (a)(b), R05-10, R05-05 B안, R0-7, R16-43(동시 목표), Master 수락 대기 제한, 쉬는 중 팔 끊김 IDLE, `/guides` 127.0.0.1 | 여전함 | `cook_arm_driver.py:642-694, 507-520, 765-782`, `serving_arm_driver.py:231`, `cell_motion.py:162-187`, `arm_controller.py:69-103`, `master_controller.py:277-278`, `guest_tracker.py:713` |
+| 낮음 묶음(12-05) | 여전함 | `SET_GUIDE_TABLE` 무응답, 재요청 콜백 재귀, GUIDE·COOK `TASK_REJECTED` 알람, `esc()` 3곳(`admin.html:575, 683, 694`), `real.launch` `vacant_sec`, `DOCK_BLOCKED` `drive_error`, `_rotate` 시간 제한, 종료 중 `RCLError`, bringup 바퀴 치수, `baud` |
+| Q1 | 달라짐 | 실기기 기본(`cell_plan` = motion)은 IK·웍질·간섭 계산을 실행하지 않음(import만). 실행처는 `cell_plan:=ik`·`cook_cell.launch.py`·도구·시험 |
+| Q7 | 정정 | `relocalize.py`는 참조 있음(`COMMANDS.md:274`, `scan_match.py:4`). `gz_compare.sh`만 0건 |
+| Q2~Q6, Q9, D-03, D-04, D-16, D-19, D-20 | 여전함(결정 대기·유지 결정 그대로) | `mobile_controller` 선언 파라미터 63개 중 로봇 런치가 넘기는 것 14개, `FleetCore` 생성자 인자 11개는 어디서도 넘기지 않음. `/fms/state`의 `cooking.jobs[].state`(D-03)는 backend·frontend도 읽지 않음 |
+
+### 1·2·3차 연동테스트 미실시·미확인·일부 수행 항목 (2026-12-09 추가)
+
+출처: Confluence [1차 전체 연동테스트](https://oneteam1.atlassian.net/wiki/spaces/1/pages/27918499)(판 9, 조회만), [2차 시험 구성](2026-11-27_INTEGRATION_TEST_V02_PLAN.md) 4장·8.1절·11장, [3차 시험 구성](2026-12-05_INTEGRATION_TEST_3_PLAN.md) 4장과 [3차 보고 초안](2026-12-05_INTEGRATION_TEST_3_REPORT_DRAFT.md). "4차"는 [4차 시험 구성](2026-12-09_INTEGRATION_TEST_4_PLAN.md)의 항목 번호입니다. 번호는 각 차수 보고서 기준이라 차수마다 뜻이 다릅니다.
+
+| 차수 | 항목 | 상태 | 그 뒤 | 4차 |
+|---|---|---|---|---|
+| 1차 | (미실시 없음, 10건 중 통과 8·실패 2) | 실패 T-07·T-08은 B-04·B-05로 2차에서 해결 | — | — |
+| 1차 | B-06 두 로봇 근접(T-09 최종 실행 최소 중심 거리 14.5 cm, 기준 15.5 cm 미만) | 수정본 실기기 미확인 | 2차·3차 모두 2대 주행을 못 함 | D-01 |
+| 1차 | B-02 무진행 감시(`NO_PROGRESS`) | 실기기에서 감시 발동 미확인 | 이후 시험 항목 없음 | **없음** |
+| 2차 | T-09 2대 회피 6단계 | 미실시 | 3차 T-04도 미실시 | D-01 |
+| 2차 | T-10 비상 정지(ESTOP) | 미실시 | 3차 T-05도 미실시 | E-01 |
+| 2차 | T-15 조리 팔 관제 연동 | 미실시 | 3차 T-08 일부(4건 중 2건 완료, 끊김 판정 10초 임시 설정) | S-04 |
+| 2차 | T-16 I/F v0.3 실행 확인(이름·타입·주기) | 미실시 | 3차 I-01·I-02도 미실시 | I-01·I-02 |
+| 2차 | T-05 서빙 4건 중 2건 | 배터리 하한으로 미실시 | 3차 T-01에서 2건 전달 | S-05 |
+| 2차 | A-06 서빙 팔 작업 중 ESTOP | 미실시 | 3차 E-02도 미실시 | E-02 |
+| 2차 | A-05 접기 실패(팔 구동부 끈 채 이동 명령) | 실시 기록 없음(확인 필요) | 3차 1회차에 운영 실수로 `ARM_OFFLINE` 보류가 나온 적은 있음 | R-01이 같은 상황 |
+| 2차 | A-07 서보 발열 기록 | 실시 기록 없음(확인 필요) | — | **없음** |
+| 2차 | B-05 홈 밖에서 기동한 자동 위치 추정 | 미확인 | 3차 T-03 미실시 | **없음** |
+| 2차 | I-05 손님 안내 추적(`guest_track`) 실기기 | 미실시 | 3차·4차 모두 손님 추적을 끄고 실행 | **없음** |
+| 2차 | C-02 튀김 팀 모션 | 기록 없음(Jira OT-51, 확인 필요) | 튀김·양념치킨은 실물 자세가 없어 `NO_POSE` | **없음** |
+| 3차 | T-03 기동 때 자동 위치 추정(새 지도 v07) | 미실시(초기 자세를 주고 기동) | — | **없음**(이번에도 `poses` 지정) |
+| 3차 | T-04 2대 회피 6단계 | 미실시(2차부터 두 번째) | — | D-01 |
+| 3차 | T-05 비상 정지 | 미실시(2차부터 두 번째) | — | E-01 |
+| 3차 | T-16 전체 비상 정지·재개 | 미실시(PC·시뮬만) | — | E-03·E-04 |
+| 3차 | T-14 관제를 끊는 팔 정지 시험 | 일부(`FMS_LOST` 경로는 봤으나 일부러 끊는 시험 미실시) | — | E-05 |
+| 3차 | T-13 두 팀 동시 흐름 완주 | 일부(2팀은 조리에서 중단) | — | S-06 |
+| 3차 | T-08·T-10 조리·매장 한 바퀴(끊김 판정 3초) | 일부(완주는 10초 임시 설정) | T-99 수정본 미배포 | S-04, P-02 |
+| 3차 | T-02 세 대 홈 복귀, 도킹 정지 오차 | 일부(pinky1만, 오차 미측정) | — | D-04·D-02 |
+| 3차 | D-03 도킹 실패 재시도(T-95) | 미실시 | — | D-03 |
+| 3차 | N-02~N-05 두 공유기 동일 조건 대조 | 하지 않음 | B-12 조치 종결(12-06)로 닫음 | 범위 밖 |
+| 3차 | B-13(T-100·T-101), B-14(T-99) 수정본 | 실기기 확인 대기 | — | R-01·R-02, S-04 |
+
+- 4차 계획에 **들어 있지 않은** 미실시: 자동 위치 추정(v07·홈 밖 기동), 손님 추적을 켠 안내, 무진행 감시의 실기기 발동, 서보 발열 기록, 튀김·양념치킨, 팀 DB·손님 화면 연동(위 R09-01, 4차 9장 5번)
+- 4차를 2시간 판(A~H)으로 하면 E-04·R-03·D-02·D-03·E-05가 다시 미실시로 남음(E-05는 3차 T-14, D-03은 T-95의 첫 실기기 확인)
+- 이번 리뷰와 겹치는 것: D-01은 `ccbs` 첫 실기기 사용(R09-05·R09-06), E-04·E-05는 R09-07·R09-19·R09-20, D-02·D-03은 R05-02·R16-22, E-01·E-03은 관리자 버튼 R05-17
+
+### 정리 (작업 지시 38)
+
+- 조치(2026-12-09): 참조 0건 코드 삭제(`admin.html` `camOnly`, `auto_localize` `self.offset`, `team_motion.max_joint_speed`, `TimelineRun.duration`, Master의 같은 두 분기, 같은 모듈 import 두 줄), 지금 코드와 다른 주석·docstring 정정, 12-09 미커밋 변경의 수정 표기 보충. 실제 처리 목록과 확인 결과는 위 보고서
+- 조치(2026-12-09): 문서 정정 — README·COMMANDS 런치 인자 표의 `planner` 기본값(`sipp` → `ccbs`), README의 `serve_arrive`·주문 재전송 확인 문장
+- 조치(2026-12-09, 사용자 승인 "주석 추가 정리만", 작업 지시 39): "[수정 날짜] … 삭제" 자리 표시 주석 50 → 5곳(남긴 5곳은 지금 코드의 이유), "주석 정정" 표기 64 → 0, I/F v0.3 왕복 이력 58 → 0, v0.2 표기 51 → 13(지금도 쓰는 HTTP 경로 `/api/visits`·`/api/orders`·`/api/admin/operations`). Q8 종결. 작업 지시 38이 단 주석 배치 표기도 함께 정리(코드 변경 이유 5곳은 남김). 주석·docstring만 바꿈: 73개 파일 −368줄, Python 50개 docstring 제외 AST 동일, 그 밖 23개는 주석 줄만(yaml 파싱 동일, `node --check` 통과), pytest 466 passed, ruff 5건 그대로, colcon build 성공. "지운 자리에 이유 주석" 규칙의 예외(2026-11-27과 같은 방식). 보고서 `archive/sim_runs_2026-12-09/20261209_wo39_REPORT.md`
+- 하지 않음(결정 대기): Q1~Q7·Q9, 실기기에서만 확인되는 `pinky_driver` 코드, 팀 PR 원본 `frybot_voice`
+
+### 확인
+
+- `python3 -m pytest src/frybot` 466 passed(정리 전 기준선), ruff `F,B023,B007,E731`은 유지 결정한 `planners/__init__.py` 5건뿐, `frontend` `npm test` 58 passed
+- 경량 시뮬 `proto`에서 접수 → 안내 → 착석 확인 → 주문 → 조리 → 서빙 완료와 주문 API 9가지 호출 확인(위 실행 폴더)
+- 확인하지 못한 것: FastAPI·MySQL을 띄운 종단 경로, React 화면의 실제 서버 모드, 실기기 전부

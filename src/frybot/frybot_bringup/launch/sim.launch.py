@@ -9,9 +9,8 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
   map_id:=proto          가상 매장 도면(기본값): 매장·손님·조리 팔까지 전부
   map_id:=test_map_v001  실측 지도: 관제 + 가상 로봇 + 그 지도만. 가상 매장용
                          노드와 화면은 띄우지 않음. 노드 간 이동만 지원.
-                         지도에 store 키가 있으면(test_map_v06b) 매장
-                         노드도 띄움(store:=false 로 끔). [수정 2026-12-01]
-                         작업 지시 24 C: 주석 정정
+                         지도에 store 키가 있으면(test_map_v06b·v07) 매장
+                         노드도 띄움(store:=false 로 끔).
 
 경량 시뮬레이션 전체(관제, 웹, 가상 로봇, 매장·손님·조리 팔 대역, RViz)를
 한 번에 띄우는 런치. 로봇은 Nav2 없이 자세를 직접 움직임(drive:=kinematic).
@@ -349,15 +348,14 @@ def measured_nodes(map_id, robots, g, st):
     # [수정 2026-12-01] 지도에 store(테이블·조리 팔)가 있고 store:=true(기본)
     # 면 매장 기능(접수·주문·조리·손님·AI 대역)을 함께 띄움. 실기기
     # (real.launch.py)는 기본 꺼짐이고 store:=true 면 store_ops 만 켬(대역
-    # 노드는 띄우지 않음, 작업 지시 21). [수정 2026-12-01] 작업 지시 24 C: 주석
-    # 정정
+    # 노드는 띄우지 않음, 작업 지시 21).
     store = store_json(map_id) if g('store') == 'true' else None
     ops = store is not None
     # 관제 PC 쪽 노드: 업무 상태·기록, 임무 배정·경로·허가, 웹, 지도
     nodes = [
         # Central Control: 식당 상태, 실행 기록(runs/<run_id>)
-        # [수정 2026-12-01] store_ops·qr_vacant_sec: 매장 시뮬 접수·주문
-        # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
+        # [수정 2026-12-01] store_ops·vacant_sec(12-05 작업 지시 28 10.6 에서
+        # qr_vacant_sec 를 바꾼 이름): 매장 시뮬 접수·주문
         Node(package='frybot_control', executable='central_control',
              output='screen',
              parameters=[{'run_id': g('run_id'),

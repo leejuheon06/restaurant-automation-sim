@@ -536,7 +536,7 @@ ros2 launch frybot_arm cooking.launch.py
 | `robots` | `3` | 로봇 대수. 실측 지도는 3대까지, 가상 매장은 7대까지 |
 | `rviz` | `true` | RViz 표시 |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `sipp` | `ccbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` (기본은 2026-12-09 T-103부터 `ccbs`) |
 | `standby` | `true` | 유휴 로봇의 대기 위치 사용 |
 | `cook_time_scale` | `20` | 조리 시간 축소 |
 | `undercooked_prob` | `0.25` | 덜 익음 판정 확률 |

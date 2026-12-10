@@ -9,8 +9,6 @@ from matplotlib.patches import Patch
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / 'docs/2026-11-19_REAL_TEST.md'
 OUT = ROOT / 'docs/images/2026-11-19'
-# [수정 2026-12-01] 작업 지시 24 web B-5 삭제: 글꼴 rcParams(바로
-# 아래 chart_style.setup 이 같은 키를 모두 다시 정함)
 from chart_style import setup, polish
 setup()
 text = DOC.read_text()

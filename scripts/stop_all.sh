@@ -1,7 +1,7 @@
 #!/bin/bash
 # [수정 2026-12-01] 작업 지시 24 F6: 이 사용자의 FryBot 런치와 그 자손만 끔.
 # 전에는 명령줄 문자열(lib/frybot, robot_state_publisher, controller_server 등)
-# 만으로 끄서, 다른 세션의 벤치·배포·RViz·다른 프로젝트 Nav2 까지 껐고, INT 3초
+# 만으로 꺼서, 다른 세션의 벤치·배포·RViz·다른 프로젝트 Nav2 까지 껐고, INT 3초
 # 뒤 -9 가 robot_remote 의 로봇 쪽 정지(INT -> 4 s -> KILL)보다 빨라 로봇 스택이
 # 남을 수 있었음.
 #
