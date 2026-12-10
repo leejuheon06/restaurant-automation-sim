@@ -1,0 +1,14 @@
+# graphify 분석 제외 목록 (2026-12-02)
+# 빌드 산출물·실행 기록·보관 자료
+build/
+install/
+log/
+runs/
+archive/
+# 외부 저장소 (수정하지 않음)
+src/pinky_pro/
+src/mycobot_ros2/
+# 지도 이미지
+*.pgm
+# graphify 결과물
+graphify-out/

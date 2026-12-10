@@ -20,3 +20,7 @@ CLAUDE.local.md
 src/frybot/frybot_bringup/config/robots.yaml
 # [수정 2026-12-02] graphify 분석 결과물(로컬에서 다시 만듦)
 graphify-out/
+# [수정 2026-12-10] RL 가상 환경(1.2 GB)과 실행·검증 보관 폴더(297 MB)는
+# 올리지 않음
+.venv_rl/
+archive/

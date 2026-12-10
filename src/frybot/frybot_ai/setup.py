@@ -20,7 +20,9 @@ setup(
     ],
     install_requires=['setuptools'], zip_safe=True,
     maintainer='OneTeam', maintainer_email='oneteam@example.com',
-    description='FryBot AI server (YOLO guest tracking)',
+    # [수정 2026-12-09] 작업 지시 38: 설명에 occupancy_cam 추가
+    description='FryBot AI server (YOLO guest tracking, table occupancy '
+                'camera occupancy_cam)',
     license='Apache-2.0',
     entry_points={'console_scripts': [
         # 손님 추적(YOLO). 보통은 런치가 가상 환경 Python 으로 띄움

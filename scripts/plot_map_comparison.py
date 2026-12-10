@@ -9,8 +9,6 @@ ROOT=Path(__file__).resolve().parents[1]
 DOC=ROOT/'docs/2026-11-19_MAP_COMPARE_PLAN.md'
 OUT=ROOT/'docs/images/2026-11-19'
 text=DOC.read_text().split('## 4.5 결과',1)[1]
-# [수정 2026-12-01] 작업 지시 24 web B-5 삭제: 글꼴 rcParams(바로
-# 아래 chart_style.setup 이 같은 키를 모두 다시 정함)
 from chart_style import setup, polish
 setup()
 colors=['#277DA1','#E88D34']

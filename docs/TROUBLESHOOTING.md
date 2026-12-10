@@ -2201,7 +2201,7 @@ self._confirm_seat(t, 'OCCUPANCY')
 - `planners/ccbs.py` 신규(CCBS = CBS + SIPP). 충돌 판정과 제약을 같은 규칙으로 맞춤: 점유는 base.py 락 규칙(앞 노드 출발 ~ 다음 노드 도착), 충돌은 같은·가까운 노드 + pad 겹침, 가지 제약은 "그 로봇이 자기 노드를 상대 점유 ± pad 동안 비움". 출발 노드 제약은 `SippPlanner.plan(start_limit=)` 로 넘겨 grace 없이 지킴. 지금 서 있는 노드를 지금 비우라는 제약은 해 없음으로 가지를 버림.
 - `planners/sipp.py`: `plan()` 에 `start_limit`(기본 INF, 예전과 같음).
 - `planners/cbs.py` 는 순수 CBS(Sharon 2015)로 다시 씀: 0.5초 시간 격자 A* 하위 탐색, (노드, 칸) 제약, SIPP 쓰지 않음. 이름 `cbs` 로 새로 등록(비교용). 이전 파일은 `archive/sim_runs_2026-12-09/planner_compare/cbs_before_20261209.py.orig`.
-- 기본 플래너는 sipp 그대로(12-09 잠시 ccbs 로 바꿨다가 되돌림).
+- 기본 플래너는 처음엔 sipp 로 되돌렸다가, 아래 최종 수정 뒤 ccbs 로 변경(2026-12-09, planners/__init__.py DEFAULT_PLANNER·task_manager_node·sim/real/gazebo 런치).
 
 ### 검증
 
