@@ -94,6 +94,9 @@ class Executor:
         self.grants = 0
         self.last_progress = 0.0
         self.done_reason = ''
+        # [수정 2026-12-11] 10차 검토: 전체 상태 재방문·되돌아가기 기록
+        # (관측과 지표용. 평가 판정은 바꾸지 않음)
+        self.live = F.LiveTracker()
 
     # ---- 상태
     def views(self) -> list[F.RobotView]:
@@ -110,7 +113,7 @@ class Executor:
                     remain += self.overhead * b.factor
             out.append(F.RobotView(b.rid, b.index, b.node, b.seg_to, remain,
                                    b.wait, b.goal))
-        return out
+        return self.live.annotate(out)
 
     def ready(self) -> list[ExecBot]:
         """노드에 서 있어 다음 이동을 제안할 수 있는 로봇."""
@@ -218,6 +221,7 @@ class Executor:
                 continue
             self.locks[n] = b.rid
             b.seg_to, b.seg_new, b.granted_by_proposal = n, True, True
+            self.live.on_move(b.rid, b.node, n, self.views())
             self.grants += 1
             progress = True
             self._note(b.rid, 'GRANT', n, '')
@@ -276,6 +280,10 @@ class Executor:
             grants=self.grants,
             paths={b.rid: list(b.path) for b in self.bots},
             idle_away={b.rid: round(b.idle_away, 1) for b in self.bots},
+            # [수정 2026-12-11] 10차 검토 지표
+            max_revisit=self.live.max_count,
+            backtracks={b.rid: self.live.backtracks.get(b.rid, 0)
+                        for b in self.bots},
         )
 
 

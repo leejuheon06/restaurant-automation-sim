@@ -2,7 +2,7 @@
 
 > **이름 변경 (2026-11-13):** 배정 스케줄러 `min_cost`, `min_cost_eta`, `min_cost_eta_rh`는 이전에 `hungarian`, `hungarian_eta`, `hungarian_eta_rh`라고 불렀습니다. 이 스케줄러들은 배정 문제의 최적해를 구할 뿐 헝가리안 방법(Kuhn 1955)을 구현하지 않으므로 이름을 바꿨습니다. 알고리즘과 수치는 그대로이며, 원시 기록(CSV, Gazebo 로그)에는 옛 이름이 남아 있습니다.
 
-FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 계획(플래너) 6종을 정리한 문서입니다. 각 알고리즘의 원리, 출처, 이 프로젝트에서의 구현 방식, 장단점, 시험 결과를 담았습니다.
+FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 계획(플래너) 7종(2026-12-15 기준, 지운 것 제외)을 정리한 문서입니다. 각 알고리즘의 원리, 출처, 이 프로젝트에서의 구현 방식, 장단점, 시험 결과를 담았습니다.
 
 - 작성일: 2026-11-12
 - 시험 결과의 근거와 전체 표: `ALGORITHM_SELECTION_REPORT.md` (작업 공간의 `archive/algorithm_comparison_2026-11.tar.gz`에 보관)
@@ -30,12 +30,14 @@ FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 
 | `sipp` | 한 대씩, 앞서 계획된 로봇의 예약을 피해 계획 | 예약 테이블 | 121.0 | 0.3 | |
 | `ccbs` | CBS + SIPP 하위 탐색, 20초 대기 상한 | 공동 탐색 | — | — | **현재 기본값(2026-12-09)** |
 | `cbs` | 순수 CBS | 공동 탐색 | — | — | 비교용 |
-| `cooperative_astar` | 0.5초 시간 격자 위에서 한 대씩 계획 | 예약 테이블 | 132.1 | 약 1 | |
-| `independent_astar` | 각자 최단 경로, 충돌은 실행 중 해결 | 없음 | 139.8 | 0.15 | 기준선 |
+| `cooperative_astar` | 0.5초 시간 격자 위에서 한 대씩 계획 | 예약 테이블 | 132.1 | 약 1 | 2026-12-11 삭제(T-117) |
+| `od_id` | OD+ID: 충돌하는 로봇만 묶어 함께 탐색 | 공동 탐색 | — | — | 비교용(2026-12-15) |
+| `mstar` | M*: 충돌한 로봇만 모든 행동을 시도 | 공동 탐색 | — | — | 비교용(2026-12-15) |
 | `rmf` | Open-RMF 경로 계획(궤적 기반 충돌 검사) | 교통 스케줄 | 117.1 | 130 | 비교용 |
 | `rmf_nego` | `rmf` + Open-RMF 협상 | 협상 | 120.5 | 670 | 비교용 |
 
-- 전달 평균은 스케줄러를 `min_cost_eta_rh`로 고정한 오프라인 시험 값입니다(자체 4종은 9회, `rmf`는 90회, `rmf_nego`는 30회 평균).
+<!-- [수정 2026-12-15] 표의 값이 어느 시험의 것인지 밝힘 -->
+- 전달 평균과 계획 시간은 스케줄러를 `min_cost_eta_rh`로 고정한 2026-11 오프라인 시험 값입니다(당시 등록된 자체 플래너 4종은 9회, `rmf`는 90회, `rmf_nego`는 30회 평균). `ccbs`·`cbs`·`od_id`·`mstar`는 그 시험에 없었으므로 "—"로 두었고, 수치는 4장의 각 절과 보고서에 있습니다.
 
 ## 2. 공통 전제
 
@@ -108,16 +110,15 @@ FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 
 
 ## 4. 플래너
 
-### 4-1. `independent_astar` — 각자 최단 경로 (기준선)
+### 4-1. (삭제) 각자 최단 경로 A* 기준선
 
-- **원리:** 다른 로봇을 전혀 보지 않고 A*로 최단 경로를 구합니다. 충돌은 실행 중 노드 락에서 기다리거나 재계획·양보로 풉니다.
-- **출처:** A* — Hart, Nilsson, Raphael (1968).
-- **구현:** 시간 정보가 없는 경로(`arrive = 0`)를 돌려줍니다. 막혔을 때만 막힌 노드를 피해 다시 계획합니다.
-- **장점:** 가장 단순하고 계획이 가장 빠릅니다.
-- **단점:** 단선 통로에서 마주치는 일이 잦아 대기와 양보가 많습니다.
-- **결과:** 전달 139.8초, 점유 대기 실행당 약 170초, 양보 6~7회. 다른 플래너의 효과를 재는 기준입니다.
+<!-- [수정 2026-12-15] 작업 지시 56 -->
+다른 로봇을 보지 않는 기준선 플래너는 2026-12-15에 지웠습니다(작업 지시 56). 협조 계획의 효과를 이미 확인했고(2026-11-18 rush 5회: 점유 대기 기준선 194초, `sipp` 0.5초) 매장에서 쓸 후보가 아니기 때문입니다. 이후 비교의 기준선은 `sipp`입니다. CBS·OD+ID·M* 안에서 쓰는 A* 탐색 방법은 그대로 있습니다.
 
-### 4-2. `cooperative_astar` — 시간 격자 협조 A*
+### 4-2. (삭제) `cooperative_astar` — 시간 격자 협조 A*
+
+<!-- [수정 2026-12-15] 삭제된 플래너임을 제목과 첫 줄에 밝힘 -->
+2026-12-11에 지웠습니다(작업 지시 48 F, T-117). `rush --check`에서 늘 "의도된 대기 20초"로 실패하던 비교용 플래너였습니다. 아래는 지우기 전의 기록입니다.
 
 - **원리:** 로봇을 한 대씩 순서대로 계획합니다. 먼저 계획된 로봇의 경로를 "예약 테이블"에 적어 두고, 다음 로봇은 (노드, 시각) 공간에서 그 예약을 피해 A*로 탐색합니다. 시간은 일정 간격으로 나눕니다.
 - **출처:** Silver, "Cooperative Pathfinding" (AIIDE 2005).
@@ -146,6 +147,22 @@ FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 
 
 - **구현:** SIPP 하위 탐색을 사용하지 않는 순수 CBS 비교 플래너입니다.
 - **검증:** 최종 비교에서 3개 조건이 통과 기준을 넘지 못했습니다. 상세는 [최종 보고서](2026-12-09_V07_PLANNER_COMPARE.md)에 있습니다.
+
+### 4-4b. `od_id` — OD+ID (비교용, 2026-12-15)
+
+- **원리:** 처음에는 로봇마다 따로 계획하고, 경로가 부딪히는 로봇만 한 그룹으로 묶어 함께 다시 계획합니다(ID). 그룹 안에서는 한 번에 한 대씩 행동을 정해 가지 수를 줄입니다(OD).
+- **출처:** Standley, "Finding Optimal Solutions to Cooperative Pathfinding Problems" (AAAI 2010).
+- **구현:** `planners/od_id.py`. 시간 칸(0.5초), 점유 규칙, 비용(도착 시각 - 출발 시각의 합)은 `cbs`와 같습니다. 0.25초 안에 못 풀면 관제가 대체 계획으로 넘어갑니다.
+- **결과:** `cbs`·`mstar`와 비용이 모두 같았습니다(5초 한도에서 셋이 함께 푼 342문제). 매장에서 나온 3대 문제 150개 중 0.25초 안에 푼 것은 146개(97.3%)입니다. 매장 시험 8개 조건 중 일부에서 20초 넘는 계획 대기가 나와 기본 플래너로 쓰지 않습니다.
+
+### 4-4c. `mstar` — M* (비교용, 2026-12-15)
+
+- **원리:** 모든 로봇이 각자 최단 경로를 따라가다가, 충돌이 난 로봇만 충돌 집합에 넣어 모든 행동을 시도합니다. 집합은 합쳐지기만 하는 기본 M*입니다.
+- **출처:** Wagner, Choset, "Subdimensional Expansion for Multirobot Path Planning" (Artificial Intelligence, 2015).
+- **구현:** `planners/mstar.py`. 시간 칸, 점유 규칙, 비용은 `cbs`와 같습니다.
+- **결과:** 비용은 위 두 방식과 같았습니다. 같은 3대 문제 150개 중 0.25초 안에 푼 것은 138개(92.0%)로 `od_id`보다 적고, 매장 시험에서도 20초 넘는 계획 대기가 더 많았습니다.
+
+`ccbs`는 같은 150문제를 모두 풀었고 중앙값 0.2 ms가 걸렸습니다. `ccbs`에만 20초 대기 상한이 있고 시간도 칸으로 나누지 않으므로, 매장 지표 차이는 알고리즘만의 차이가 아닙니다. 표와 원본 CSV는 `archive/sim_runs_2026-12-15/20261215_wo56_REPORT.md`에 있습니다.
 
 ### 4-5. `rmf` — Open-RMF 경로 계획 (비교용)
 
@@ -183,6 +200,8 @@ FryBot Task Manager에 들어 있는 임무 배정(스케줄러) 6종과 경로 
 - Silver, D. (2005). Cooperative Pathfinding. AIIDE.
 - Phillips, M., Likhachev, M. (2011). SIPP: Safe Interval Path Planning for Dynamic Environments. ICRA.
 - Sharon, G., Stern, R., Felner, A., Sturtevant, N. (2015). Conflict-Based Search for Optimal Multi-Agent Pathfinding. Artificial Intelligence.
+- Standley, T. (2010). Finding Optimal Solutions to Cooperative Pathfinding Problems. AAAI.
+- Wagner, G., Choset, H. (2015). Subdimensional Expansion for Multirobot Path Planning. Artificial Intelligence.
 - Andreychuk, A., Yakovlev, K., Surynek, P., Atzmon, D., Stern, R. (2022). Multi-Agent Pathfinding with Continuous Time. Artificial Intelligence.
 - Open-RMF 프로젝트: `rmf_traffic`, `rmf_task` (이 PC에 설치된 ROS 2 Jazzy 패키지 기준).
 

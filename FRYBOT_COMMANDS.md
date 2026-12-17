@@ -3,13 +3,14 @@
 `frybot/` 폴더의 패키지를 받아서 빌드하고 실행하는 명령입니다. 전체 구조와 인터페이스는 [frybot/README.md](frybot/README.md)를 참고합니다.
 
 - 작성: 2026-11-19
+- 갱신: 2026-12-10 — 기본 플래너 `ccbs`, 지도 `test_map_v07` 반영. 작업 공간의 `scripts/stop_all.sh`(전체 종료)와 `scripts/cam_record.py`(천장 카메라 녹화)를 이 저장소 `scripts/`에 넣었습니다.
 - 갱신: 2026-11-30 — 개인 작업 공간의 2026-11-30 코드로 `frybot/`을 다시 덮어씀. 1 cm 지도 `test_map_v06b`, AMCL `sigma_hit: 0.05`(T-61), 배터리 낮음 해제 기준(30 %)과 5 % 알람(T-65~67)을 반영했습니다.
 - 갱신: 2026-11-27 — 개인 작업 공간의 2026-11-27 코드로 `frybot/`을 덮어쓴 것에 맞춤. 관리자 API 경로(`/api/admin/operations`), `auto_home` 기본 `false`와 자동 위치 추정, 지도 `test_map_v05`·`test_map_v06`(후진 도킹), 로봇별 바퀴 치수, `cmd_vel_timeout`, 서빙 팔, 손님 추적(`frybot_ai`), 천장 카메라를 반영했습니다.
 - 환경: Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Nav2 Jazzy
 - 확인(2026-11-30): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 다시 확인했습니다. 시뮬·실기기 런치는 다시 실행하지 않았습니다.
 - 확인(2026-11-27): 이 저장소의 `frybot/`만으로 새 작업 공간에서 빌드(9개 패키지), pytest, `fleet_bench --scenario rush --check`(기본 조합)를 확인했습니다. 시뮬·실기기 런치는 이 문서를 쓰면서 다시 실행하지 않았습니다.
 - `<run_id>`, `<방향>`처럼 꺾쇠로 적은 부분은 실제 값으로 바꿉니다.
-- 원본 작업 공간의 `docs/`와 `scripts/`(전체 종료 스크립트, 카메라 녹화, 실행 기록 등)는 이 저장소에 없습니다. `frybot/README.md`의 `docs/...`, `scripts/...`, `runs/...`, `archive/...` 링크와 경로는 열리지 않습니다.
+- 원본 작업 공간의 `docs/`, 실행 기록(`runs/`, `archive/`), 그리고 `scripts/`의 `stop_all.sh`·`cam_record.py`를 뺀 나머지는 이 저장소에 없습니다. `frybot/README.md`의 `docs/...`, `archive/...` 링크와 그 밖의 `scripts/...` 경로는 열리지 않습니다.
 
 ## 1. 받기와 빌드
 
@@ -99,11 +100,13 @@ ros2 launch frybot_arm cooking.launch.py
 | `map_id` | `proto` | 지도 이름 |
 | `robots` | `3` | 로봇 대수 (가상 매장은 7대까지) |
 | `scheduler` | `min_cost_eta_rh` | `min_cost`, `min_cost_eta`, `priority_greedy`, `fifo_nearest` |
-| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `cooperative_astar`, `independent_astar` |
+| `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `od_id`, `mstar` (뒤의 둘은 비교용) |
 | `rviz` | `true` | RViz 표시 |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
 | `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |
 | `cook_time_scale` | `20` | 조리 시간 축소 |
+| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(2026-12-16, 실기기 확인 필요). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
+| `imu` | `true` | 실기기 전용. 로봇이 IMU 값(`/<로봇>/imu_raw`)을 냄. 기록용(실기기 확인 필요). 끄기: `imu:=false` |
 
 전체 인자는 `frybot/README.md`의 "런치 인자" 표에 있습니다.
 
@@ -134,7 +137,7 @@ chmod 600 ~/.config/frybot/robots.yaml      # 그다음 주소·계정을 채움
 ### 기동
 
 ```bash
-# 등록된 로봇 전부. 초기 자세 없이 띄우면 로봇이 라이다 스캔으로 자기 자세를 찾음
+# 등록된 로봇 전부. poses 를 빼면 등록부의 초기 자세, 없으면 홈에서 벽을 보는 자세(2026-12-16)
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05
 # 로봇과 출발 자세 지정 (로봇:노드[:방향(도)])
 ros2 launch frybot_bringup real.launch.py map_id:=test_map_v05 robots:=pinky1,pinky2 poses:=pinky1:W1:<방향>,pinky2:W2:<방향>
@@ -145,11 +148,13 @@ ros2 launch frybot_bringup fleet_rviz.launch.py robots:=pinky1,pinky2,pinky3
 ```
 
 - `map_id`는 필수이고 실측 지도여야 합니다. PC와 Pinky가 같은 `map_id`를 써야 합니다.
-- `poses`는 로봇이 실제로 서 있는 자리에 맞춥니다. 0도는 +x, 180도는 -x입니다. 생략하면 `auto_localize`가 스캔으로 자세를 찾고(로그 `auto localisation OK`·`OK_SAVED`·`OK_HOME`·`OK_CAMERA`), 실패하면(`AMBIGUOUS`·`NO_MATCH`) RViz의 **2D Pose Estimate**로 정합니다.
+- `poses`는 로봇이 실제로 서 있는 자리에 맞춥니다. 0도는 +x, 180도는 -x입니다. 비우면 등록부에 초기 자세가 없는 로봇만 홈에서 벽을 보는 자세로 시작하고, 등록부에 있으면 그 값(`launch_args.initial_pose`가 `initial_pose`보다 우선)을 씁니다. `로봇:노드:방향`으로 적은 로봇은 그 값이 등록부보다 우선하고, 방향을 빼면 0°입니다. 목록에서 빠진 로봇과 `poses:=auto`의 로봇은 등록부 값을 쓰고, 그것도 없으면 실측 지도·Nav2·TF에서 `auto_localize`가 켜져 있을 때 라이다 스캔으로 찾습니다. (2026-12-16 변경) 스캔이 성공하면(로그 `auto localisation OK`·`OK_SAVED`·`OK_HOME`·`OK_CAMERA`) 그대로 쓰고, 실패하면(`AMBIGUOUS`·`NO_MATCH`) RViz의 **2D Pose Estimate**로 정합니다.
 - 실측 지도 6번은 1 cm 판 `map_id:=test_map_v06b`를 권장합니다(2026-11-28, T-61). Nav2 AMCL 설정 `sigma_hit: 0.05`(`frybot_mobile/config/nav2_store.yaml`, 이전 Nav2 기본 0.2)와 함께 쓰며, 실기기 두 대 30분 왕복에서 주행 중 위치 치우침이 4~9 cm에서 약 2 cm로 줄었습니다. 이 설정은 로봇 쪽 파일이라 3장의 배포 명령으로 로봇에도 반영해야 합니다. 예전으로 되돌리려면 `map_id:=test_map_v06`으로 띄우고 `sigma_hit` 줄을 지운 뒤 다시 배포합니다. 지도에 없는 물체에 더 민감해지는지는 실기기 확인 필요입니다.
 - `auto_home` 기본은 `false`입니다(2026-11-20부터). 연결된 로봇은 지금 자리에서 대기합니다. `auto_home:=true`면 위치가 잡힌 로봇이 출발 노드로 한 번 움직입니다.
 - 관제 PC의 천장 카메라 노드(`ceiling_locator`)가 기본으로 뜹니다. 카메라가 없으면 `ceiling_camera:=false`를 붙입니다(로봇도 카메라 판정을 기다리지 않음).
 - 종료는 런치 터미널에서 Ctrl-C입니다. 로봇 쪽도 함께 멈춥니다. 로봇에 프로그램이 남았으면 `robot_remote --all --stop`을 씁니다.
+- 다른 터미널에서 끌 때는 저장소 루트에서 `./scripts/stop_all.sh`(이 셸과 같은 `ROS_DOMAIN_ID`의 `frybot_bringup` 런치와 그 자손만 끔, `run_id`를 주면 그 실행만, `--dry-run`은 대상만 보여 줌)를 씁니다. 시뮬은 `export ROS_DOMAIN_ID=74` 뒤에 실행합니다. 녹화·`guest_tracker`·`occupancy_lab`처럼 런치가 띄우지 않은 것은 끄지 않습니다.
+- 천장 카메라(LKZC) 녹화: 런치를 띄운 뒤 `python3 scripts/cam_record.py --runs-dir ~/frybot_ws/runs --run-id latest`(관제 실행 기록과 같은 폴더에). 관제 실행 기록은 `~/frybot_ws/runs/<run_id>/`(central_control `run_dir` 기본값)이고, `--runs-dir`를 빼면 저장소 루트의 `runs/`에 저장되어 `latest`가 관제 폴더를 찾지 못합니다. 그 밖에 `--run-id <run_id>`, `--duration 60 --no-preview`. 저장소 루트 `runs/`는 커밋하지 않습니다(`.gitignore`의 `/runs/`). 미리보기 창에서 q 나 Ctrl-C 로 멈춥니다. 녹화 중에는 `ceiling_locator`가 장치를 열지 못하고 녹화가 남기는 `~/.frybot/ceiling/latest.jpg`를 씁니다. C920(자리 점유)과는 다른 카메라입니다.
 - Pinky 안에서 직접 띄울 때: `ros2 launch frybot_mobile robot.launch.py robot_id:=pinky1 map_id:=test_map_v05`
 - Pinky 안에서 드라이버만(수동 조종·센서 점검용): `ros2 launch frybot_mobile bringup.launch.py robot_id:=pinky1`. 관제 PC에서 `ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r cmd_vel:=/pinky1/cmd_vel -p speed:=0.08 -p turn:=0.5`
 

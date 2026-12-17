@@ -13,6 +13,11 @@ Ctrl-C stops both sides.
   robots:=pinky1,pinky3   exactly these robots
   poses:=pinky1:A2,pinky3:W3   where each robot stands at start (roadmap node, optional :heading in degrees,
                    0 = +x): given to AMCL as the initial pose, so no RViz "2D Pose Estimate" is needed
+                   [수정 2026-12-16] 작업 지시 67: 비우면(기본) 각 로봇이 자기
+                   홈(roadmap homes)에서 벽을 보고 선 것으로 시작. 등록부
+                   initial_pose 가 있는 로봇은 그 값. 실제 자리가 다르면 틀린
+                   위치로 시작하므로 poses 를 주거나 poses:=auto(스캔으로
+                   스스로 찾음, 예전 기본)
   remote:=false    do not touch the robots: start robot.launch.py on each Pinky by hand, as before
   rviz:=false      do not open the fleet RViz view. [수정 2026-11-17] 기본값을 true 로 바꿈: 실행할 때마다
                    런치에 든 모든 로봇의 전역·지역 코스트맵이 켜진 RViz 가 함께 뜸
@@ -62,32 +67,49 @@ Ctrl-C stops both sides.
       true 면 central_control 이 TABLE_OCCUPANCY(자리 점유 카메라 착석
       인원)로 접수 배정(사람 있는 테이블 제외, 빈 테이블 우선)과 안내 전
       재확인을 함. 자리 점유 카메라는 로봇 위치 판정 카메라
-      (ceiling_locator)와 다른 USB 카메라 Logitech C920(occupancy_device,
-      매장 위에서 테이블 6개를 비스듬히 내려다봄).
+      (ceiling_locator)와 다른 USB 카메라 Logitech C920(매장 위에서 테이블
+      6개를 비스듬히 내려다봄, 판정은 tools/occupancy_lab).
       occupancy_gate:=true 는 회수·비우기 전 사람 없음 확인(따로 켬),
       occupancy_valid_sec:=5.0 은 관측 유효 시간(초). store:=true 일 때만 의미
   occupancy_camera:=true  [수정 2026-12-05] 작업 지시 33: 기본 false.
-      true 이고 store:=true 면 관제 PC 의 자리 점유 카메라 판정·송신
-      (frybot_ai occupancy_cam run)을 띄워 1초마다 테이블별
-      TABLE_OCCUPANCY 를 central_control(:ai_http_port)로 보냄.
-      occupancy_device:= 기본은 Logitech C920 의 by-id 경로. 기준 화면·구역
-      은 ~/.frybot/occupancy/(ros2 run frybot_ai occupancy_cam ref). 없거나
-      카메라가 다르면 보내지 않음(관제는 '모름'). 배정에 쓰려면
-      occupancy_guide:=true 를 함께 줌. occupancy_show:=true 면 판정 화면
-      창(테이블 구역, 없음 초록·있음 빨강·모름 회색, 시각)을
-      occupancy_show_geometry:=WxH+X+Y(기본 960x540+0+0)로 띄움(녹화용,
-      화면이 없으면 표시만 건너뜀)
+      [수정 2026-12-10] 작업 지시 43: true 이고 store:=true 면 송신기
+      (frybot_ai occupancy_lab_sender)를 띄워 1초마다 tools/occupancy_lab
+      판정(occupancy_lab_url, 기본 http://127.0.0.1:5174/api/monitor)을
+      테이블별 TABLE_OCCUPANCY 로 central_control(:ai_http_port)에 보냄.
+      occupancy_lab 자체는 띄우지 않음: tools/occupancy_lab/run_lab.sh 2 를
+      따로 띄우고 브라우저 /setup·/setup/lab 에서 좌석 영역·빈 기준을 만듦.
+      판정이 없는 의자가 있는 테이블은 보내지 않음(관제는 '모름'). 배정에
+      쓰려면 occupancy_guide:=true 를 함께 줌. 예전 occupancy_device·
+      occupancy_show·occupancy_show_geometry 인자는 지움(판정 화면은
+      occupancy_lab 의 /live)
+  occupancy_source:=oneview  [수정 2026-12-15] 작업 지시 55: 기본 lab.
+      oneview 면 위 송신기가 occupancy_lab(C920) 대신 OneView 융합 판정
+      (C920 + 천장 카메라, occupancy_oneview_url 기본
+      http://127.0.0.1:5185)을 읽음. 둘 중 하나만 보냄. OneView 는 따로
+      띄움(tools/occupancy_lab/oneview/scripts/table_pose_server.py, 5174 의
+      /preview/C920·/preview/LKZC 영상이 있어야 함). 실기기 확인 필요
   guest_track_required:=false  [수정 2026-12-01] 작업 지시 21: 비우면(기본)
       로봇 런치 기본값(true: 손님 추적 값이 없으면 안내 구간을 출발하지
       않음). false 면 원격 기동한 로봇에 guest_track_required:=false 를 넘김
       (손님 추적 입력 없이 안내 시험)
+  guest_follow_check:=false  [수정 2026-12-16] 작업 지시 67: 기본 true. false
+      면 추적 값이 어떻게 오든(안 보임·오래됨·멂) 안내가 멈추지 않음. 비상
+      정지·장애물·통행 허가는 그대로(시험용)
   cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
-      true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking·cook_cell,
-      볶음밥은 양팔 조리 셀 공정), 관제 PC 에 Master Controller 를
-      cook_cell:=true 로 띄움. 팔 구동부(cook_arm_driver)는 팔 Pi 에서
-      사용자가 기동. 등록부의 켜진 조리 팔(role cooking) 주소를 관제 PC 의
-      탐색 상대에 더함. 접수·주문(매장 기능)은 켜지 않음(COOK 은
-      /fms/submit_task 로 직접 접수)
+      true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
+      양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
+      2026-12-11] 작업 지시 47 C-10: cook_cell 파라미터는 지움). 팔
+      구동부(cook_arm_driver)는 팔 Pi 에서 사용자가 기동. 등록부의 켜진
+      조리 팔(role cooking) 주소를 관제 PC 의 탐색 상대에 더함. 접수·주문
+      (매장 기능)은 켜지 않음(COOK 은 /fms/submit_task 로 직접 접수)
+  voice:=false  [수정 2026-12-15] 작업 지시 59: 기본 true(이전 false, 사용자
+      결정 2026-12-15). false 면 음성·표정 안내를 끔. true 면 관제의 단계별 안내
+      (/voice_event)와 관제 PC 스피커 재생(voice_player)을 켜고, 원격 기동한
+      로봇에 expression:=true(LCD 표정·LED)를 넘김. 예전 voice_robot_id 인자는
+      지움(모든 로봇의 단계를 로봇 이름과 함께 냄)
+  imu:=false       [수정 2026-12-15] 작업 지시 60: 기본 true(사용자 결정
+      2026-12-15). 로봇이 IMU 값(/<robot>/imu_raw)을 냄(기록용). false 면
+      원격 기동한 로봇에 imu:=false 를 넘겨 끔
   admin_token:=<값>  [수정 2026-11-17] D6: 관제 PC 가 아닌 기기에서 관리자 명령을 보낼 때 쓰는 토큰.
                    비워 두면(기본) 관리자 명령은 관제 PC(localhost)에서만 받음
 """
@@ -160,8 +182,8 @@ def setup(context):
         Node(package='frybot_control', executable='central_control', output='screen',
              parameters=[{'run_id': g('run_id'), 'scenario': 'real', 'robot_ids': robots,
                           'ai_http_port': int(g('ai_http_port')),
-                          # [수정 2026-12-09] 음성 안내를 켤 로봇
-                          'voice_robot_id': g('voice_robot_id'),
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
                           # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
@@ -177,11 +199,16 @@ def setup(context):
                           'auto_home': g('auto_home') == 'true',
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
                           'plan_overhead': float(g('plan_overhead')),
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
                           'serving_robots': serving,
                           # [수정 2026-12-01] 작업 지시 20: COOK 접수와
                           # 볶음밥 양팔 셀 공정(cooking:=true 일 때만)
-                          'cooking': cooking, 'cook_cell': cooking}]),
+                          # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
+                          # task_manager cook_cell 파라미터 삭제(늘 셀 공정)
+                          'cooking': cooking}]),
         # [수정 2026-11-17] D6: 실기기에서는 관리자 명령을 관제 PC 에서만,
         # 다른 기기는 admin_token 이 맞을 때만 받음
         Node(package='frybot_web', executable='web_service', output='screen',
@@ -190,6 +217,10 @@ def setup(context):
                           # [수정 2026-12-01] 작업 지시 21: 매장 도면(store)
                           'store_ops': store}]),
     ]
+    # [수정 2026-12-15] 작업 지시 59: 관제 PC 스피커
+    if g('voice') == 'true':
+        nodes.append(Node(package='frybot_voice', executable='voice_player',
+                          output='screen'))
     # [수정 2026-11-23] T-55: 천장 카메라 후보 판정(실측 지도에서만, 이
     # 런치는 실측 지도 전용). 기준 화면이 없거나 카메라가 없으면 노드는
     # ok=false 로 답하고 로봇은 예전 규칙으로 감
@@ -201,18 +232,28 @@ def setup(context):
                          'robot_ids': robots}]))
     # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신(매장
     # 기능을 켤 때만. 카메라가 없는 실행이 깨지지 않게 기본 끔)
+    # [수정 2026-12-10] 작업 지시 43: occupancy_cam 대신 occupancy_lab
+    # 송신기. occupancy_lab(자체 venv·브라우저 설정)은 런치가 띄우지 않음
     if g('occupancy_camera') == 'true':
         if store:
-            nodes.append(Node(
-                package='frybot_ai', executable='occupancy_cam',
-                output='screen',
-                arguments=['run', '--device', g('occupancy_device'),
-                           '--central-url',
-                           f"http://127.0.0.1:{g('ai_http_port')}"
-                           '/ai/result',
-                           *(['--show', '--show-geometry',
-                              g('occupancy_show_geometry')]
-                             if g('occupancy_show') == 'true' else [])]))
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력 선택
+            if g('occupancy_source') == 'oneview':
+                msg = ('자리 점유(C920 + 천장 카메라): tools/occupancy_lab/'
+                       'oneview/scripts/table_pose_server.py 를 따로 '
+                       f"띄우세요({g('occupancy_oneview_url')})")
+            else:
+                msg = ('자리 점유: tools/occupancy_lab/run_lab.sh 2 를 '
+                       f"따로 띄우세요(포트 5174, {g('occupancy_lab_url')})")
+            nodes += [
+                LogInfo(msg=msg),
+                Node(package='frybot_ai', executable='occupancy_lab_sender',
+                     output='screen',
+                     arguments=['--source', g('occupancy_source'),
+                                '--lab-url', g('occupancy_lab_url'),
+                                '--oneview-url', g('occupancy_oneview_url'),
+                                '--central-url',
+                                f"http://127.0.0.1:{g('ai_http_port')}"
+                                '/ai/result'])]
         else:
             nodes.append(LogInfo(msg='occupancy_camera:=true 는 store:=true '
                                      '일 때만 띄움(이번에는 안 띄움)'))
@@ -222,16 +263,22 @@ def setup(context):
         nodes += [
             Node(package='frybot_arm', executable='master_controller',
                  name='master_controller', output='screen',
-                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
-                              'cook_cell': True}]),
-            LogInfo(msg='cooking: Master Controller(cook_cell) 를 띄움. '
+                 # [수정 2026-12-11] 작업 지시 47 C-10(T-109): Master 의
+                 # cook_cell 파라미터 삭제(늘 셀 준비)
+                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b']}]),
+            LogInfo(msg='cooking: Master Controller 를 띄움. '
                         '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
                         f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
     # [수정 2026-11-18] T-30: remote 인데 등록부가 없으면 안내 로그
     if g('remote') != 'false':
         nodes += registry_notice(g('robots_file'))
     # [수정 2026-11-19] T-40: 출발 위치를 한 번만 계산해 아래 두 곳에서 씀
-    poses = start_poses(g('poses'), map_id)
+    # [수정 2026-12-16] 작업 지시 67: 비우면 홈에서 벽을 보는 자세
+    poses = start_poses(g('poses'), map_id, robots, reg)
+    if not g('poses').strip() and poses:
+        nodes.append(LogInfo(msg='시작 자세(x y yaw): 홈에서 벽 쪽 '
+                             f'{poses}. 실제 자리가 다르면 poses:= 로 주거나 '
+                             'poses:=auto'))
     if reg:                                    # robot side of every registered robot, over SSH
         # [수정 2026-11-18] map:= 인자를 지움(사용자 결정). 다른 yaml 을
         # 끼우면 roadmap.json 과 지도 이미지가 어긋남. 필요하면 maps/ 에
@@ -244,6 +291,16 @@ def setup(context):
         if g('guest_track_required') in ('true', 'false'):
             extra.append(
                 f"guest_track_required:={g('guest_track_required')}")
+        # [수정 2026-12-16] 작업 지시 67: 동행 확인을 통째로 끔(끌 때만 넘김)
+        if g('guest_follow_check') == 'false':
+            extra.append('guest_follow_check:=false')
+        # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED. 패키지가 없는
+        # 로봇은 건너뛰므로(robot.launch.py) 기동에 영향 없음
+        if g('voice') == 'true':
+            extra.append('expression:=true')
+        # [수정 2026-12-15] 작업 지시 60: 로봇 런치의 기본이 켬이라 끌 때만 넘김
+        if g('imu') != 'true':
+            extra.append('imu:=false')
         nodes += remote_bringup(robots, map_id, robots_file=g('robots_file'),
                                 poses=poses,
                                 discovery=discovery, extra_args=extra)
@@ -302,8 +359,11 @@ def generate_launch_description():
     args = [('robots', ''), ('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('speed', '0.08'),
             ('guide_speed', '0.05'), ('cook_time_scale', '20.0'), ('standby', 'false'),
             ('run_id', ''), ('map_id', ''), ('web_port', '8080'), ('ai_http_port', '8100'),
-            # [수정 2026-12-09] 음성 안내 로봇(비우면 끔)
-            ('voice_robot_id', ''),
+            # [수정 2026-12-15] 작업 지시 59: voice_robot_id -> voice. 기본값
+            # false -> true(사용자 결정 2026-12-15). 끄기: voice:=false
+            ('voice', 'true'),
+            # [수정 2026-12-15] 작업 지시 60: 로봇 IMU 값 발행(기본 켬)
+            ('imu', 'true'),
             ('remote', 'true'), ('robots_file', ''), ('rviz', 'true'), ('prefer_yield', 'true'), ('poses', ''),
             # [수정 2026-11-20] T-48: auto_home 기본 false(이전 'true').
             # 연결된 로봇은 지금 자리에서 대기
@@ -319,6 +379,9 @@ def generate_launch_description():
             # [수정 2026-11-18] W6: 계획의 구간 지연(초). 기본 0.0. 보정값
             # (plan_overhead:=2.27 speed:=0.135)은 실기기 확인 필요
             ('plan_overhead', '0.0'),
+            # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
+            # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
+            ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
             # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇(쉼표).
             # 비우면 등록부 arms 의 mount, all 이면 모든 로봇
             ('serving_robots', ''),
@@ -333,16 +396,21 @@ def generate_launch_description():
             # [수정 2026-12-01] 작업 지시 21: 매장 기능(기본 꺼짐), 로봇의
             # 손님 추적 요구(비우면 로봇 런치 기본값)
             ('store', 'false'), ('guest_track_required', ''),
+            # [수정 2026-12-16] 작업 지시 67: 안내 중 손님 동행 확인(기본 켬)
+            ('guest_follow_check', 'true'),
             # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유(TABLE_OCCUPANCY)
             ('occupancy_guide', 'false'), ('occupancy_gate', 'false'),
             ('occupancy_valid_sec', '5.0'),
             # [수정 2026-12-05] 작업 지시 33: 자리 점유 카메라 판정·송신
-            # (store:=true 일 때만)과 장치(by-id)
+            # (store:=true 일 때만)
+            # [수정 2026-12-10] 작업 지시 43: occupancy_lab 주소. 장치·판정
+            # 화면 인자(occupancy_device·occupancy_show·
+            # occupancy_show_geometry)는 occupancy_cam 과 함께 지움
             ('occupancy_camera', 'false'),
-            # 작업 지시 33 추가: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
-            ('occupancy_show', 'false'),
-            ('occupancy_show_geometry', '960x540+0+0'),
-            ('occupancy_device', '/dev/v4l/by-id/'
-             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174'),
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
+            # OneView 융합 판정 주소
+            ('occupancy_source', 'lab'),
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])
