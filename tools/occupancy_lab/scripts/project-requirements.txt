@@ -1,0 +1,8 @@
+# Local USB capture, reference-image comparison and the project dashboard.
+opencv-python==5.0.0.93
+numpy>=2,<3
+loguru==0.7.3
+fastapi==0.141.1
+uvicorn==0.53.0
+# CPU and memory usage on the Lab calibration page.
+psutil==7.2.2

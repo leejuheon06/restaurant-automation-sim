@@ -61,9 +61,30 @@ COOK_ARM_IDS = {'A': 'cook_arm_a', 'B': 'cook_arm_b', 'CELL': 'cook_cell'}
 # 0 이라 하한만 적용
 COOK_ARM_TIMEOUT_MIN = 120.0
 COOK_ARM_TIMEOUT_FACTOR = 3.0
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 스위치 COOK_FRIED_RICE_STEPS 와
+# 예전 5단계 볶음밥 공정(STIR_FRY → STIR_ASSIST → STIR_FRY → PLATE →
+# PLACE_HANDOFF) 삭제. 볶음밥은 늘 도구 동작 COOK_FRIED_RICE 하나
+# [수정 2026-12-11] 작업 지시 47 C-9(T-109): 오른팔만 잡는 공정(튀김)을 두 팔
+# 공정(볶음밥)보다 먼저 잡게 하되, 두 팔 공정이 이 시간(초) 넘게 기다리면
+# 두 팔 공정을 먼저(가정 값, 시뮬로 정함)
+COOK_TWO_ARM_MAX_WAIT = 120.0
+# [수정 2026-12-11] 작업 지시 47 C-1(T-109): 도구 동작 셀 작업(Master 의
+# config/cell_motions.yaml). 재시도는 두 팔이 대기 자세(base)일 때만 받음
+TOOL_CELL_JOBS = ('COOK_FRIED_RICE',)
+# 조리 팔 대기 자세(도, frybot_arm/config/cook_arm_poses.yaml 의 base)와
+# 닿음 기준(같은 파일 tolerance_deg, 모든 관절 오차 미만). task_manager 가
+# 설치된 자세 파일 값으로 덮어씀. 관절값 보고가 이보다 오래되면 판정 못 함
+COOK_ARM_BASE_DEG = {'cook_arm_a': (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                     'cook_arm_b': (-4.88, -33.21, -107.44, 50.68, 0.01,
+                                    5.1)}
+COOK_ARM_BASE_TOL = 3.0
+COOK_ARM_JOINTS_STALE = 3.0
 # [수정 2026-12-01] 작업 지시 24 F1: COOK 취소 때 조리 팔 취소 결과를
 # 기다리는 시간(초). 이보다 늦으면 결과 없이 팔을 놓음(Master·구동부 없음)
 COOK_CANCEL_WAIT = 10.0
+# [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 정지로 취소한 서빙 팔
+# 작업의 결과를 기다리는 상한(초, 조리 팔과 같은 값). 넘으면 결과 없이 재개
+ARM_STOP_WAIT = COOK_CANCEL_WAIT
 # [수정 2026-12-05] 작업 지시 35 C: 조리 팔 대기 자세 복귀(ARM_RECOVER).
 # ALL 이면 이 순서(오른팔 먼저, 끝난 뒤 웍 팔). 팔 → 조리 자원 이름.
 # 결과가 RECOVER_WAIT 초 넘게 없으면 취소하고 실패로 침(구동부 이동 제한
@@ -79,6 +100,10 @@ PLAN_FAIL_SUSPEND_SEC = 20.0
 # [수정 2026-12-05] 작업 지시 28 7번(A-12): 정지가 풀린 뒤 온 E_STOP 경로
 # 결과를 다시 계획하기까지(s). 생존 신호 주기 0.2 s 보다 넉넉히
 ESTOP_STALE_RETRY_SEC = 0.5
+# [수정 2026-12-11] 작업 지시 48 A(R05-08, T-111): 같은 목적지로 E_STOP 결과가
+# 이 시간(초, 잠정) 넘게 이어지면 다시 계획하지 않고 임무 보류·관리자 알람
+# (전에는 상한이 없어 60초에 116번 다시 계획)
+ESTOP_STUCK_SEC = 20.0
 # [수정 2026-12-05] 작업 지시 29 Q-2: 상태 보고가 이 시간(초) 넘게 없으면
 # 끊김(온라인 해제). 끊김 판정과 이동 거절 문구가 함께 씀
 STATUS_TIMEOUT_SEC = 1.0
@@ -139,9 +164,13 @@ class Task:
     created: float = 0.0  # 접수 시각(관제 시계, 초)
     state: str = 'PENDING'          # PENDING IN_PROGRESS DONE SUSPENDED CANCELED
     robot_id: str = ''  # 맡은 로봇('' = 미배정)
-    # 단계 목록: ('move', 지점, 모드), ('arm', 작업, 초), ('event', 이름)
+    # 단계 목록: ('move', 지점, 모드), ('arm', 작업, 초), ('event', 이름),
+    # ('hold', 이름, 초)
     phases: list = field(default_factory=list)
     pi: int = 0  # 지금 수행할 phases 번호
+    # [수정 2026-12-16] 작업 지시 66: hold 단계에서 더 서 있을 시간(초,
+    # -1 = 서 있는 중이 아님). 보류·끊김 동안은 줄지 않음
+    hold_left: float = -1.0
     carrying: bool = False  # 음식·식기를 싣고 있음
     assigned_at: float = 0.0  # 마지막 배정 시각
     finished_at: float = 0.0  # 완료 시각
@@ -184,10 +213,45 @@ class Robot:
     return_tries: int = 0
     home_failed: bool = False
     arm_busy: str = ''  # 진행 중인 서빙 팔 작업('' = 없음)
+    # [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 정지(ESTOP·PAUSE)로
+    # 취소한 서빙 팔 작업의 결과를 기다리기 시작한 시각(-1 = 없음)과, 그
+    # 결과가 오면(또는 ARM_STOP_WAIT 뒤) 재개할 임무 id('' = 없음)
+    arm_stop_at: float = -1.0
+    arm_resume: str = ''
     arm_until: float = 0.0  # 팔 작업이 끝날 예상 시각
     estop: bool = False  # 비상 정지 또는 일시 중단 중
-    battery: float = 100.0  # 보고된 배터리(0~100 으로 다룸)
-    charging: bool = False  # 충전 중 보고
+    # [수정 2026-12-11] 작업 지시 47 B(R10-01, T-108): battery 는 판단값(최근
+    # battery_window 초 보고값의 상위 백분위), battery_raw 는 마지막 보고값
+    battery: float = 100.0  # 판단에 쓰는 배터리(0~100)
+    battery_raw: float = 100.0  # 로봇이 마지막으로 보고한 배터리(0~100)
+    # 판단값 창: (시각, 보고값). 충전 표시가 꺼지는 순간 비움
+    batt_hist: list = field(default_factory=list)
+    charging: bool = False  # 충전 중(로봇 보고 또는 관제 판단)
+    # [수정 2026-12-14] 작업 지시 52(T-120): 충전 판단을 관제로. 로봇이
+    # 보고한 충전(시뮬·proto)과 관제가 원값으로 판단한 충전을 따로 둠
+    charge_reported: bool = False  # 로봇이 보고한 충전
+    charge_judged: bool = False  # 관제 판단 충전(홈에서 원값 위로 뜀)
+    # 원값 이상값 거르기: 받아들인 수준, 보류 중인 값과 그 시작 시각
+    batt_acc: float = None
+    batt_pend: float = None
+    batt_pend_since: float = 0.0
+    batt_accepted: bool = True  # 마지막 원값을 받아들였는지(battery.csv)
+    # 뜀을 받아들인 뒤 원래 수준으로 돌아오면 튐으로 보고 되돌리기 위한 값:
+    # 뜀 전 수준, 받아들인 시각, 뜀이 시작된 시각, 이번 원값이 되돌림인지
+    batt_prev: float = None
+    batt_jump_at: float = 0.0
+    batt_jump_from: float = 0.0
+    batt_reverted: bool = False
+    # 충전 판단: 후보 시작 시각(-1 = 아님), 그때의 받아들인 수준·판단값,
+    # 충전 중 원값 기준, 내려간 시작 시각, 충전이 끝난 시각
+    chg_since: float = -1.0
+    chg_base: float = 0.0
+    chg_batt: float = 0.0
+    chg_ref: float = 0.0
+    chg_off_since: float = -1.0
+    charge_end: float = -1.0
+    # 충전 중·충전 직후 고정한 판단값(None = 고정 아님)
+    batt_frozen: float = None
     x: float = 0.0  # 보고 위치(지도 좌표, m)
     y: float = 0.0
     yaw: float = 0.0  # 보고 방향(rad)
@@ -211,6 +275,18 @@ class Robot:
     last_yield: float = -1e9        # last time we stepped aside by choice (not twice within 10 s)
     error: str = ''                 # error the robot reports itself (device_state.ERROR name, '' = none)
     fail_count: int = 0             # failed routes in a row (reset by the next reached node)
+    # [수정 2026-12-14] 작업 지시 53(T-121): 막힌 길(NAV2_FAILED) 처리 상태.
+    # fail_count 와 달리 노드를 지나가도 지우지 않음(임무·목적지 단위 누적).
+    # blk_key: (임무 id, 목적지), blk_seg: 마지막으로 기다린 막힌 노드,
+    # blk_detours: 쓴 우회 횟수, blk_hold_until: 이 시각까지 기다림(공동
+    # 계획에서 뺌), blk_retry_at: 알람 뒤 다시 시도할 시각(0 = 아님),
+    # blk_alarm_since: PATH_BLOCKED 알람 시작 시각(None = 아님)
+    blk_key: tuple = None
+    blk_seg: str = ''
+    blk_detours: int = 0
+    blk_hold_until: float = 0.0
+    blk_retry_at: float = 0.0
+    blk_alarm_since: float = None
     avoid_node: str = ''            # node the robot could not reach: plan round it until avoid_until
     avoid_until: float = 0.0
     # [수정 2026-11-17] T-23: 같은 판단을 다시 기록하지 않기 위한 표시
@@ -233,6 +309,9 @@ class Robot:
     # [수정 2026-11-27] T-66: 배터리 위험(critical_battery) 알람 이력을 남겼음.
     # 해제 기준(battery_resume) 이상으로 충전되면 끔(다시 내려가면 또 남김)
     crit_alarmed: bool = False
+    # [수정 2026-12-11] 작업 지시 47 B(T-108): 판단값이 해제 기준 이상이 된
+    # 시각(-1 = 아님). battery_resume_hold 초 이어져야 낮음을 끔
+    batt_hi_since: float = -1.0
     # [수정 2026-11-20] T-49: 위치를 모를 때 로봇이 보고한 상태('' = 아님)
     localizing: str = ''
     home_note: str = ''             # 마지막으로 기록한 보류 이유
@@ -246,6 +325,11 @@ class Robot:
     # [수정 2026-11-18] W8-3: 같은 목적지 계획 실패 묶음 [목적지, 첫 실패 시각,
     # 알림을 냈는지]. 계획이 성공하거나 목적지가 바뀌면 지움
     plan_fail: list = None
+    # [수정 2026-12-11] 작업 지시 48 A(T-111): 정지가 풀린 뒤 이어진 E_STOP
+    # 결과 묶음 [목적지, 첫 결과 시각]. 한 구간이라도 나아가거나 다른 결과가
+    # 오면 지움. estop_stuck 은 상한을 넘겨 알람을 낸 동안(화면 알람)
+    estop_stale: list = None
+    estop_stuck: bool = False
 
 
 class CookJob:
@@ -269,6 +353,9 @@ class CookJob:
         # [수정 2026-12-05] 작업 지시 28 1번(R16-05): 이 작업이 잡은 받는 곳
         # 칸(SLOT: 자원)과 내놓기(PLACE_HANDOFF)를 보냈는지. 취소 때 칸 반환용
         self.slots, self.placed = [], False
+        # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 자원 잡기를 기다리기
+        # 시작한 시각(None = 기다리지 않음)
+        self.acq_wait = None
 
 
 # [수정 2026-11-18] W2: 공정 단계 이름을 State Diagram v4 의 조리 작업 상태로
@@ -334,11 +421,42 @@ class FleetCore:
             min_battery 와 같게 봄(T-67).
         cooking: 실측 지도에서도 조리(COOK) 임무를 받음(매장 시뮬). 기본
             False 는 예전처럼 실측 지도의 COOK 거절. 가상 매장은 늘 받음.
-        cook_cell: 볶음밥(FRIED_RICE)을 양팔 조리 셀 공정으로(셀 작업은
-            arm_id cook_cell 로 Master 에 보냄). 기본 False 는 예전
-            공정(2026-12-01). [수정 2026-12-04] 정정 3: 웍 팔 웍질 1 → 셀
-            젓기 STIR_ASSIST → 웍 팔 웍질 2 → 셀 담기 → 셀 내놓기. 두 팔
-            시각은 젓기만 Master 시간표(cell_timelines)를 씀.
+        battery_window: 배터리 판단값 창(초, 0 이하면 보고값 그대로, T-108).
+        battery_quantile: 판단값 백분위(0~1, T-108).
+        battery_resume_hold: 판단값이 해제 기준 이상으로 이 초만큼 이어져야
+            배터리 낮음을 끔(창이 있을 때만, 0 이하면 바로, T-108).
+        battery_jump_pct: 받아들인 수준에서 원값이 이보다 크게(%p) 바뀌면
+            바로 쓰지 않고 보류(0 이하면 거르지 않음, T-120).
+        battery_jump_hold: 보류 값 근처가 이 초만큼 이어지면 받아들임(90 은
+            2026-12-14 pinky1 의 0 % 135 s 를 거르는 값. 받아들인 뒤 창
+            길이 안에 뜀 전 수준으로 돌아오면 튐으로 보고 되돌림).
+        battery_jump_band: 보류 값 "근처"의 폭(%p).
+        charge_confirm_sec: 홈에서 원값이 위로 뛴 상태가 이 초만큼
+            이어지면 충전, 충전 중 아래로 뛴 상태가 이어지면 해제.
+        charge_full_pct: 원값이 이 % 이상이고 charge_full_rise 이상
+            오른 채 이어져도 충전(100 % 로 잘려 뜀이 작게 보일 때).
+        charge_full_rise: 위 조건의 최소 상승(%p).
+        charge_settle_sec: 충전이 끝난 뒤 판단값을 이 초 동안 고정.
+        charge_block_reported: 로봇이 보고한 충전도 임무에서 뺌.
+        block_wait: 막힌 구간의 첫 실패 뒤 같은 길로 다시 가기 전 기다림(초,
+            T-121).
+        block_detour_max: 막힌 길 우회 한도(임무·목적지 단위). 넘으면 서서
+            PATH_BLOCKED 알람.
+        block_retry_sec: 알람 뒤 처음부터 다시 시도하는 간격(초).
+        cell_cook_sec: 볶음밥 셀 작업(COOK_FRIED_RICE)의 계획 시간(초, 팔
+            작업 시간 제한과 모의 팔 시간, T-109).
+        cook_arm_base: 조리 팔 대기 자세(도) {팔: 관절 6개}. None 이면
+            COOK_ARM_BASE_DEG(T-109).
+        cook_arm_tol: 대기 자세 닿음 기준(도, T-109).
+        guide_start_hold: 안내 시작(AT_START) 뒤 출발 전에 서 있는 시간(초).
+            0 이면 바로 출발. 기본 0 은 오프라인 도구용이고 task_manager
+            기본은 3.5(작업 지시 66).
+        guide_arrive_hold: 자리 도착(ARRIVED) 뒤 임무를 끝내기 전에 서 있는
+            시간(초). 기본 0, task_manager 기본은 2.0(작업 지시 66).
+
+    [수정 2026-12-11] 작업 지시 47 C-10(T-109): 인자 cook_cell 삭제. 볶음밥은
+    늘 양팔 조리 셀 공정.
+    [수정 2026-12-11] 작업 지시 48 E(T-115): 셀 공정은 도구 동작 하나뿐.
     """
 
     def __init__(self, io: FleetIO, robot_ids=('pinky1', 'pinky2', 'pinky3'), scheduler=DEFAULT_SCHEDULER,
@@ -350,13 +468,33 @@ class FleetCore:
                  auto_home=False, auto_home_settle=3.0, offline_hold=10.0,
                  plan_overhead=0.0, rng_seed=None, serving_robots=(),
                  pos_block_dist=0.12, critical_battery=5.0,
-                 battery_resume=30.0, cooking=False, cook_cell=False):
+                 battery_resume=30.0, cooking=False,
+                 battery_window=60.0, battery_quantile=0.9,
+                 battery_resume_hold=10.0,
+                 battery_jump_pct=15.0, battery_jump_hold=90.0,
+                 battery_jump_band=5.0, charge_confirm_sec=30.0,
+                 charge_full_pct=99.0, charge_full_rise=5.0,
+                 # [수정 2026-12-14] 작업 지시 52 후속(사용자 결정): 60 → 120
+                 charge_settle_sec=120.0, charge_block_reported=False,
+                 block_wait=10.0, block_detour_max=2,
+                 block_retry_sec=20.0,
+                 cell_cook_sec=100.0, cook_arm_base=None,
+                 cook_arm_tol=COOK_ARM_BASE_TOL,
+                 guide_start_hold=0.0, guide_arrive_hold=0.0):
         self.io = io  # 출력: 경로·허가·팔 작업·로그
+        # [수정 2026-12-16] 작업 지시 66: 로봇 화면(happy, 도착 문구)을 보여
+        # 주는 동안 서 있는 시간(초)
+        self.guide_start_hold = guide_start_hold
+        self.guide_arrive_hold = guide_arrive_hold
         # [수정 2026-12-01] 실측 지도 매장 시뮬: COOK 을 받을지(기본 거절)
         self.cooking = cooking
-        # [수정 2026-12-01] 작업 지시 20: 볶음밥을 양팔 조리 셀 공정으로
-        # (실기기 real.launch.py cooking:=true 가 켬, 기본 예전 공정)
-        self.cook_cell = cook_cell
+        # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 스위치 삭제
+        # (볶음밥은 늘 양팔 조리 셀 공정). 셀 작업 계획 시간, 조리 팔 대기
+        # 자세·닿음 기준과 받은 관절값(팔 -> (시각, 도 6개))
+        self.cell_cook_sec = cell_cook_sec
+        self.cook_arm_base = dict(cook_arm_base or COOK_ARM_BASE_DEG)
+        self.cook_arm_tol = cook_arm_tol
+        self.arm_joints = {}
         # [수정 2026-11-20] T-52: 서 있는 다른 로봇의 보고 위치에서 이 거리(m)
         # 안의 노드는 허가·계획하지 않음. SAFE_DIST 0.155 에서 서 있을 때의
         # 위치 추정 흔들림 여유 0.035(실기기 AMCL 흔들림 +-2~3 cm)를 뺀 값.
@@ -367,6 +505,32 @@ class FleetCore:
         self.critical_battery = critical_battery
         # [수정 2026-11-27] T-67: 배터리 낮음 해제 기준(경계 출렁임 처리)
         self.battery_resume = battery_resume
+        # [수정 2026-12-11] 작업 지시 47 B(R10-01, T-108): 배터리 판단값 =
+        # 최근 battery_window 초 보고값의 battery_quantile 백분위(주행 부하로
+        # 아래로 튀는 전압 기반 값을 거름). 1초마다 BATTERY_SAMPLE 기록
+        self.battery_window = battery_window
+        self.battery_quantile = battery_quantile
+        # [수정 2026-12-11] 작업 지시 47 B(T-108): 창 안에 높은 값과 낮은 값이
+        # 섞이면 판단값이 두 값 사이를 오가며(예: 4 ↔ 31 %) 낮음·위험 알람이
+        # 1초에 여러 번 켜졌다 꺼졌음(v07 시뮬). 해제는 이어진 시간을 봄
+        self.battery_resume_hold = battery_resume_hold
+        # [수정 2026-12-14] 작업 지시 52(T-120): 원값 이상값 거르기와 관제
+        # 충전 판단 기준(잠정값, 2026-12-14 실기기 기록 기준). 뜻은 클래스
+        # docstring. charge_block_reported: 로봇이 보고한 충전(proto 충전대)도
+        # 임무 배정에서 뺄지(기본 False = 관제 판단 충전만 뺌)
+        self.battery_jump_pct = battery_jump_pct
+        self.battery_jump_hold = battery_jump_hold
+        self.battery_jump_band = battery_jump_band
+        self.charge_confirm_sec = charge_confirm_sec
+        self.charge_full_pct = charge_full_pct
+        self.charge_full_rise = charge_full_rise
+        self.charge_settle_sec = charge_settle_sec
+        self.charge_block_reported = charge_block_reported
+        # [수정 2026-12-14] 작업 지시 53(T-121): 막힌 길 처리 기준(사용자 결정)
+        self.block_wait = block_wait
+        self.block_detour_max = block_detour_max
+        self.block_retry_sec = block_retry_sec
+        self._batt_log_at = float('-inf')
         # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇. 비면 모든 로봇이
         # SERVE·COLLECT 를 받음(예전 동작, 시뮬·벤치)
         self.serving_robots = set(serving_robots)
@@ -466,7 +630,8 @@ class FleetCore:
         """배정기를 실행 중에 바꾼다(관리자 SET_SCHEDULER).
 
         Args:
-            name: SCHEDULERS 의 이름(옛 이름 hungarian* 도 받음).
+            name: SCHEDULERS 의 이름([수정 2026-12-11] 작업 지시 48 F: 옛 이름
+                hungarian* 는 받지 않음).
 
         Raises:
             KeyError: 등록되지 않은 이름(make_scheduler).
@@ -568,8 +733,14 @@ class FleetCore:
         """임무 종류별 단계 목록(phases)을 만든다(지점 이름 사용)."""
         tbl = f'T{t.table_id}:serve'                 # serving / collecting point(s) of the table
         if t.type == 'GUIDE':
-            return [('move', 'ENTRANCE', 'NORMAL'), ('event', 'AT_START'), ('move', f'T{t.table_id}:guide', 'GUIDE'),
-                    ('event', 'ARRIVED')]
+            # [수정 2026-12-16] 작업 지시 66: 이벤트(화면·음성)는 도착 즉시
+            # 내고, 그 뒤 정한 시간만큼 선 다음 움직임(0 이면 예전과 같음)
+            phases = [('move', 'ENTRANCE', 'NORMAL'), ('event', 'AT_START'),
+                      ('hold', 'GUIDE_START', self.guide_start_hold),
+                      ('move', f'T{t.table_id}:guide', 'GUIDE'),
+                      ('event', 'ARRIVED'),
+                      ('hold', 'GUIDE_ARRIVE', self.guide_arrive_hold)]
+            return [ph for ph in phases if ph[0] != 'hold' or ph[2] > 0]
         if t.type == 'SERVE':
             pickup = MENU[t.menu]['pickup']
             return [('move', pickup, 'NORMAL'), ('arm', 'LOAD', 3.0), ('event', 'LOADED'),
@@ -609,8 +780,17 @@ class FleetCore:
                     and now - robot.offline_since > self.offline_hold \
                     and task and task.state == 'IN_PROGRESS':
                 self._suspend(task, 'OFFLINE')
+        # [수정 2026-12-11] 작업 지시 48 B(T-112): 정지로 취소한 서빙 팔
+        # 작업의 결과가 ARM_STOP_WAIT 넘게 없으면 결과 없이 팔을 놓음
+        for robot in self.robots.values():
+            if robot.arm_stop_at >= 0 \
+                    and now - robot.arm_stop_at > ARM_STOP_WAIT:
+                self._arm_stop_done(robot, 'timeout')
+        # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 배터리 기록
+        self._log_battery()
         self._schedule()  # 대기 임무 배정·재배정
         for r in self.robots.values():
+            self._hold_tick(r, dt)  # [수정 2026-12-16] 작업 지시 66
             # 재계획 요청: 보류 임무·양보 대기 중이 아니면 다시 계획하고,
             # 실패하면 서 있는 로봇은 물러섬
             held_task = bool(r.task and r.task.state == 'SUSPENDED')
@@ -649,7 +829,9 @@ class FleetCore:
                     and r.node != r.home
                     and self._battery_low(r)):  # [수정 2026-11-27] T-67
                 self._return_home(
-                    r, reason=f'low_battery={r.battery:.1f}%')
+                    r, reason=f'low_battery={r.battery:.1f}%'
+                    # [수정 2026-12-11] 작업 지시 47 B(T-108): 원값도
+                    f' raw={r.battery_raw:.1f}%')
             # [수정 2026-12-01] T-69: 끊김·팔 작업으로 미룬 홈 복귀를 조건이
             # 풀리면 한 번 보냄. 구간 중간(heading 남음)이어도 보냄
             if (self.graph.map_id and r.return_wait and r.online
@@ -691,9 +873,221 @@ class FleetCore:
     def _available(self, r):
         """새 임무를 자동 배정할 수 있는 로봇인지."""
         # [수정 2026-11-27] T-67: 하한 대신 배터리 낮음 상태(해제 기준까지 유지)
+        # [수정 2026-12-14] 작업 지시 52(T-120): 충전 중이면 주지 않음
         return (r.online and not r.estop and r.task is None and not r.arm_busy
                 and not self._battery_low(r)
+                and not self._charge_blocks(r)
                 and not self._fault(r))
+
+    # [수정 2026-12-14] 작업 지시 52(T-120): 신규
+    def _charge_blocks(self, r: Robot) -> bool:
+        """충전 중이라 새 임무·이동을 주지 않는지.
+
+        관제 판단 충전(실측 지도)은 늘 뺀다. 로봇이 보고한 충전(가상 매장
+        충전대)은 charge_block_reported 일 때만 뺀다(예전처럼 충전대에서도
+        임무를 받게).
+
+        Args:
+            r: 로봇.
+
+        Returns:
+            빼야 하면 True.
+        """
+        return r.charge_judged or (self.charge_block_reported
+                                   and r.charge_reported)
+
+    # [수정 2026-12-14] 작업 지시 52(T-120): 신규
+    def _standing_home(self, r: Robot, tol: float = 0.0) -> bool:
+        """자기 홈 노드에 서 있는지(주행·임무 이동·팔 작업 아님).
+
+        Args:
+            r: 로봇.
+            tol: 홈에서의 허용 거리(m). 0 이면 off_node_dist.
+
+        Returns:
+            서 있으면 True.
+        """
+        home = self.graph.nodes.get(r.home)
+        return (home is not None and not r.route and not r.heading
+                and not r.arm_busy and r.node == r.home
+                and math.dist((r.x, r.y), home)
+                <= (tol or self.off_node_dist))
+
+    # [수정 2026-12-14] 작업 지시 52(T-120): 신규. 원값 이상값 거르기
+    def _batt_filter(self, r: Robot, raw: float) -> bool:
+        """원값을 받아들일지 정한다(뜀은 보류했다가 이어질 때만).
+
+        받아들인 수준에서 battery_jump_pct 넘게 바뀐 값은 보류하고, 보류 값
+        근처(battery_jump_band)가 battery_jump_hold 초 이어지면 받아들인다.
+        그 전에 원래 수준 근처로 돌아오면 보류를 버린다. 5 초짜리 튐(79 →
+        33 → 79 %)과 케이블을 만질 때의 0 % 를 판단값에 넣지 않으려는 것.
+
+        Args:
+            r: 로봇.
+            raw: 원값(%).
+
+        Returns:
+            받아들였으면 True.
+        """
+        r.batt_reverted = False
+        if (self.battery_jump_pct <= 0 or r.batt_acc is None
+                or abs(raw - r.batt_acc) <= self.battery_jump_pct):
+            r.batt_acc, r.batt_pend = raw, None
+            return True
+        # 뜀을 받아들인 뒤 창 길이 안에 뜀 전 수준으로 돌아옴: 튐(예: 케이블을
+        # 만질 때 0 % 가 85~105 s)이었으므로 되돌리고 튐 동안의 창 값을 지움
+        if (r.batt_prev is not None
+                and self.now - r.batt_jump_at
+                <= self.battery_jump_hold + self.battery_window
+                and abs(raw - r.batt_prev) <= self.battery_jump_pct):
+            r.batt_hist[:] = [p for p in r.batt_hist
+                              if p[0] < r.batt_jump_from]
+            r.batt_acc, r.batt_pend, r.batt_prev = raw, None, None
+            r.batt_reverted = True
+            return True
+        if r.batt_pend is None \
+                or abs(raw - r.batt_pend) > self.battery_jump_band:
+            r.batt_pend, r.batt_pend_since = raw, self.now
+            return False
+        if self.now - r.batt_pend_since >= self.battery_jump_hold:
+            r.batt_prev, r.batt_jump_at = r.batt_acc, self.now
+            r.batt_jump_from = r.batt_pend_since
+            r.batt_acc, r.batt_pend = raw, None
+            return True
+        return False
+
+    # [수정 2026-12-14] 작업 지시 52(T-120): 신규. 관제 충전 판단
+    def _charge_judge(self, r: Robot, raw: float, ref0: float) -> None:
+        """원값과 홈 위치로 충전 중(r.charge_judged)을 정한다.
+
+        켜짐: 홈에 서 있고, 원값이 받아들인 수준보다 battery_jump_pct 넘게
+        뛰었거나(꽂음) charge_full_pct 이상이면서 charge_full_rise 이상
+        오른 상태가 charge_confirm_sec 이어질 때. 꺼짐: 원값이 충전 중
+        수준보다 battery_jump_pct 넘게 내려간 상태가 charge_confirm_sec
+        이어지거나(뽑음) 로봇이 홈을 떠날 때. 꽂아도 값이 오르지 않으면
+        충전으로 보지 않는다(2026-12-14 결정 3).
+
+        Args:
+            r: 로봇.
+            raw: 원값(%).
+            ref0: 이번 원값을 거르기 전의 받아들인 수준(None = 없음).
+        """
+        # 충전 중에는 위치 추정 흔들림으로 풀리지 않게 pos_block_dist 까지 봄
+        home = self._standing_home(
+            r, self.pos_block_dist if r.charge_judged else 0.0)
+        if r.charge_judged:
+            why = ''
+            if not home:
+                why = 'left_home'
+            elif raw >= r.chg_ref - self.battery_jump_pct:
+                r.chg_ref, r.chg_off_since = max(r.chg_ref, raw), -1.0
+            elif r.chg_off_since < 0:
+                r.chg_off_since = self.now
+            elif self.now - r.chg_off_since >= self.charge_confirm_sec:
+                why = f'unplugged raw={raw:.1f}%'
+            if why:
+                r.charge_judged, r.charge_end = False, self.now
+                r.chg_since, r.chg_off_since = -1.0, -1.0
+                self.io.log('CHARGE_END', robot_id=r.id, zone_id=r.node,
+                            reason=why)
+            return
+        ref = r.chg_base if r.chg_since >= 0 else ref0
+        # 튐에서 돌아온 값은 위로 뛰어도 충전이 아님
+        if (not home or ref is None or self.battery_jump_pct <= 0
+                or r.batt_reverted):
+            r.chg_since = -1.0
+            return
+        up = raw - ref
+        if not (up > self.battery_jump_pct
+                or (raw >= self.charge_full_pct
+                    and up >= self.charge_full_rise)):
+            r.chg_since = -1.0
+            return
+        if r.chg_since < 0:
+            r.chg_since, r.chg_base, r.chg_batt = self.now, ref, r.battery
+            return
+        if self.now - r.chg_since >= self.charge_confirm_sec:
+            r.charge_judged, r.chg_ref = True, raw
+            r.chg_off_since, r.charge_end = -1.0, -1.0
+            r.batt_frozen = r.chg_batt
+            self.io.log('CHARGE_START', robot_id=r.id, zone_id=r.node,
+                        reason=f'raw={raw:.1f}% from={ref:.1f}% '
+                               f'judged={r.chg_batt:.1f}% fixed')
+
+    # [수정 2026-12-11] 작업 지시 47 B(R10-01, T-108): 신규. 판단값 계산
+    def _battery_in(self, r: Robot, raw: float, was_charging: bool) -> None:
+        """보고 배터리를 창에 넣고 판단값(r.battery)을 다시 계산한다.
+
+        판단값은 최근 battery_window 초 보고값(0.5초마다 또는 값이 바뀔
+        때 한 점)의 battery_quantile 백분위. 주행 부하로 전압이 잠깐
+        아래로 튄 값에 배터리 낮음이 켜지지 않게 한다. 충전 표시가 꺼지는
+        순간 창을 비워 충전 중 값(100 %)이 남지 않게 한다.
+
+        Args:
+            r: 로봇.
+            raw: 로봇이 보고한 배터리(0~100).
+            was_charging: 이번 보고 전의 충전 표시.
+        """
+        r.battery_raw = raw
+        # [수정 2026-12-14] 작업 지시 52(T-120): 이상값 거르기 → 충전 판단
+        # (거르기 전 수준과 비교) → 충전 표시 = 로봇 보고 또는 관제 판단
+        ref0 = r.batt_acc
+        r.batt_accepted = self._batt_filter(r, raw)
+        self._charge_judge(r, raw, ref0)
+        r.charging = r.charge_reported or r.charge_judged
+        if self.battery_window <= 0:  # 창 없음: 보고값 그대로(시험용)
+            r.battery = raw
+            return
+        h = r.batt_hist
+        if was_charging and not r.charging:
+            h.clear()
+        # [수정 2026-12-14] 작업 지시 52(T-120): 관제 판단 충전 중과 끝난 뒤
+        # charge_settle_sec 동안은 판단값을 충전 시작 직전 값으로 고정(꽂으면
+        # 100 % 로 잘린 값에 낮음이 풀리지 않게, 뽑은 직후 높게 읽히는 값을
+        # 쓰지 않게). 고정이 끝나면 창을 비우고 새로 받아들인 값부터 씀
+        if r.batt_frozen is not None:
+            if r.charge_judged or (r.charge_end >= 0 and self.now
+                                   - r.charge_end < self.charge_settle_sec):
+                r.battery = r.batt_frozen
+                return
+            if r.charge_end >= 0:
+                h.clear()
+                r.charge_end = -1.0
+            if not r.batt_accepted:
+                r.battery = r.batt_frozen
+                return
+            r.batt_frozen = None
+        # [수정 2026-12-14] 작업 지시 52(T-120): 보류한 원값 대신 받아들인
+        # 수준을 창에 넣음(보류가 풀려 받아들인 값도 창 백분위를 다시 거침)
+        val = raw if r.batt_accepted else r.batt_acc
+        if not h or val != h[-1][1] or self.now - h[-1][0] >= 0.5:
+            h.append((self.now, val))
+        while len(h) > 1 and h[0][0] < self.now - self.battery_window:
+            h.pop(0)
+        vals = sorted(v for _, v in h)
+        k = max(0, math.ceil(self.battery_quantile * len(vals)) - 1)
+        r.battery = vals[k]
+
+    # [수정 2026-12-11] 작업 지시 47 B(R10-06, T-108): 신규
+    def _log_battery(self) -> None:
+        """로봇별 배터리 원값·판단값·충전·낮음을 1초마다 기록한다.
+
+        central_control 이 BATTERY_SAMPLE 을 events.csv 가 아닌
+        battery.csv 에 쓴다.
+        """
+        if self.now - self._batt_log_at < 1.0:
+            return
+        self._batt_log_at = self.now
+        for r in self.robots.values():
+            if r.online:
+                self.io.log('BATTERY_SAMPLE', robot_id=r.id,
+                            raw=round(r.battery_raw, 2),
+                            judged=round(r.battery, 2),
+                            charging=int(r.charging), low=int(r.batt_low),
+                            # [수정 2026-12-14] 작업 지시 52(T-120)
+                            accepted=int(r.batt_accepted),
+                            charge_judged=int(r.charge_judged),
+                            frozen=int(r.batt_frozen is not None))
 
     # [수정 2026-11-27] T-67: 신규. 배터리 낮음 상태(히스테리시스)
     def _battery_low(self, r: Robot) -> bool:
@@ -708,10 +1102,20 @@ class FleetCore:
         Returns:
             배터리 낮음이면 True.
         """
+        # [수정 2026-12-11] 작업 지시 47 B(T-108): 해제는 battery_resume_hold
+        # 초 이어질 때(창이 있을 때만)
         if r.battery < self.min_battery:
             r.batt_low = True
+            r.batt_hi_since = -1.0
         elif r.battery >= self._resume_level():
-            r.batt_low = False
+            if r.batt_hi_since < 0:
+                r.batt_hi_since = self.now
+            if (self.battery_window <= 0 or self.battery_resume_hold <= 0
+                    or self.now - r.batt_hi_since
+                    >= self.battery_resume_hold):
+                r.batt_low = False
+        else:
+            r.batt_hi_since = -1.0
         return r.batt_low
 
     # [수정 2026-12-01] 작업 지시 24 control B-03: 세 곳에 있던
@@ -747,8 +1151,29 @@ class FleetCore:
         """
         if r.error:
             return r.error
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 서빙 팔 연결 두절(OFFLINE)은
+        # 로봇 오류로 치지 않음(SERVE·COLLECT 만 안 줌, _can_take)
+        return 'ARM_ERROR' if self._arm_error(r) else ''
+
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _arm_error(self, r: Robot) -> str:
+        """서빙 팔이 보고한 오류('' = 없음). OFFLINE 보고의 통신 이상은 뺌."""
         arm = self.arm_reports.get(r.id)
-        return 'ARM_ERROR' if arm and arm['error'] else ''
+        if not arm or arm['state'] == 'OFFLINE':
+            return ''
+        return arm['error']
+
+    # [수정 2026-12-11] 작업 지시 47 D(T-110): 신규
+    def _serving_arm_offline(self, r: Robot) -> bool:
+        """로봇이 서빙 팔 OFFLINE(연결 안 됨·연결 두절)을 보고 중인지.
+
+        로봇(mobile_controller)이 팔 구동부의 /<robot>/serving_arm/status 를
+        한 번도 받지 못했거나 3초 넘게 받지 못하면 /fleet/arm_status 에
+        OFFLINE 을 싣는다. 로봇 보고 자체가 3초 넘게 끊겼으면 판단하지 않음
+        (로봇 끊김으로 따로 처리). 재배포 전 로봇은 OFFLINE 을 내지 않음.
+        """
+        rep = self._arm_report(r.id)
+        return bool(rep) and rep['state'] == 'OFFLINE'
 
     # [수정 2026-11-17] 신규 (G2): 관리자의 이동 명령은 자동 배정과 조건을
     # 나눔. 주행 실패(DRIVE_ERROR)는 다음 구간을 성공해야 풀리므로, 관리자가
@@ -764,11 +1189,11 @@ class FleetCore:
         Returns:
             받을 수 있으면 True.
         """
-        arm = self.arm_reports.get(r.id)
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 OFFLINE 은 이동에 무관
         return (r.online and not r.estop and r.task is None
                 and not r.arm_busy
                 and r.error in ('', 'DRIVE_ERROR')
-                and not (arm and arm['error']))
+                and not self._arm_error(r))
 
     # [수정 2026-11-20] T-52: 신규. 이동 명령을 받을 수 없는 이유
     # [수정 2026-11-27] T-65: dest 인자. 홈으로 가는 이동은 배터리 하한으로
@@ -783,7 +1208,8 @@ class FleetCore:
         Returns:
             사람이 읽을 이유 문자열.
         """
-        arm = self.arm_reports.get(r.id)
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 팔 OFFLINE 은 이동에 무관
+        arm_err = self._arm_error(r)
         checks = (
             # [수정 2026-12-05] 작업 지시 29 Q-2: 문구의 "2초"(실제 1초)를
             # 판정 기준 값에서 만듦
@@ -797,9 +1223,13 @@ class FleetCore:
             (self._battery_low(r) and dest != r.home,
              f'{self._battery_text(r)}'
              f'(홈 {r.home} 복귀 GO_HOME 은 가능)'),
+            # [수정 2026-12-14] 작업 지시 52(T-120): 충전 중(홈이므로 GO_HOME
+            # 은 해당 없음)
+            (self._charge_blocks(r) and dest != r.home,
+             f'충전 중(판단값 {r.battery:.0f}% 고정, 원값 '
+             f'{r.battery_raw:.0f}%): 충전기를 뺀 뒤 이동'),
             (r.error not in ('', 'DRIVE_ERROR'), f'로봇 오류 {r.error}'),
-            (bool(arm and arm['error']),
-             f'서빙 팔 오류 {arm["error"] if arm else ""}'),
+            (bool(arm_err), f'서빙 팔 오류 {arm_err}'),
             (bool(r.route), '경로 실행 중'),
             (bool(r.pending_goal), '비켜 준 뒤 복귀 대기 중'),
             (r.reported_state != 'IDLE',
@@ -824,20 +1254,25 @@ class FleetCore:
         def eta(r, t):
             """계획기의 도착 예상 시간(초). (로봇, 지점)별로 한 번만 계산.
 
-            조율 계획기가 아니면 static, 계획에 실패하면 static 의 3배.
+            계획에 실패하면 static 의 3배.
             """
             k = (r.id, t.start_node)
             if k not in cache:
                 # [수정 2026-11-18] W6: 구간 지연(overhead) 추가
                 req = PlanRequest(r.id, r.heading or r.node, t.start_node, self.now, self.speed * self.plan_speed_factor,
                                   goal_hold=4.0, overhead=self.plan_overhead)
-                steps = self.planner.plan(self.graph, req, self._table(r)) if self.planner.coordinated else None
-                cache[k] = (steps[-1].arrive - self.now) if steps else static(r, t) * (1.0 if steps is None and not
-                                                                                     self.planner.coordinated else 3.0)
+                # [수정 2026-12-15] 작업 지시 58: 다른 로봇을 보지 않는
+                # 플래너(static 그대로) 분기 삭제. 쓰는 플래너가 없음(T-123)
+                steps = self.planner.plan(self.graph, req, self._table(r))
+                cache[k] = (steps[-1].arrive - self.now if steps
+                            else static(r, t) * 3.0)
             return cache[k]
         fn = eta if self.scheduler.uses_eta else static  # ETA 배정기면 eta
         # [수정 2026-11-20] T-47: 팔 없는 로봇의 SERVE·COLLECT 는 큰 비용
-        if not self.serving_robots:
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 서빙 팔 OFFLINE 로봇도
+        # (serving_robots 가 비어도 적용)
+        if not self.serving_robots and not any(
+                self._serving_arm_offline(r) for r in self.robots.values()):
             return fn
         return lambda r, t: fn(r, t) + (0.0 if self._can_take(r, t)
                                         else NO_ARM_COST)
@@ -851,21 +1286,28 @@ class FleetCore:
             t: 임무.
 
         Returns:
-            serving_robots 가 비었거나, 팔이 필요 없는 임무이거나, r 이
-            serving_robots 에 있으면 True.
+            팔이 필요 없는 임무이거나, (serving_robots 가 비었거나 r 이
+            serving_robots 에 있고) r 의 서빙 팔이 OFFLINE 이 아니면 True.
         """
-        return (not self.serving_robots or t.type not in ARM_TASKS
-                or r.id in self.serving_robots)
+        if t.type not in ARM_TASKS:
+            return True
+        # [수정 2026-12-11] 작업 지시 47 D(T-110): 서빙 팔 OFFLINE 이면 안 줌
+        if self._serving_arm_offline(r):
+            return False
+        return not self.serving_robots or r.id in self.serving_robots
 
     def _assign(self, t, r):
         """임무 t 를 로봇 r 에 배정하고 첫 단계를 시작한다."""
         t.robot_id, t.state, t.assigned_at, t.pi = r.id, 'IN_PROGRESS', self.now, 0
+        t.hold_left = -1.0  # [수정 2026-12-16] 작업 지시 66
         r.task, r.returning = t, False
         # [수정 2026-12-01] T-69: 새 임무가 미룬 복귀를 대신함
         r.return_wait = ''
         # [수정 2026-12-01] T-69 보완: 새 임무(GO_HOME·이동 명령 포함)는 복귀
         # 포기 표시를 지움
         r.return_tries, r.home_failed = 0, False
+        # [수정 2026-12-11] 작업 지시 48 A(T-111): 새 임무는 정지 알람을 지움
+        r.estop_stale, r.estop_stuck = None, False
         # [수정 2026-12-01] T-69: 관리자 이동 명령으로 세운 자리는 쉬는 자리
         if t.type == 'MOVE':
             r.rest_home = False
@@ -955,8 +1397,9 @@ class FleetCore:
         """로봇 r 의 임무를 진행할 수 있는 데까지 진행한다.
 
         event 단계는 바로 처리하고, move 는 경로를 계획한 뒤, arm 은 팔
-        작업을 보낸 뒤 돌아온다(끝나면 _arrived·on_arm_result 가 다시
-        부름). 단계를 모두 마치면 임무를 DONE 으로 하고 복귀시킨다.
+        작업을 보낸 뒤, hold 는 남은 시간을 정한 뒤 돌아온다(끝나면
+        _arrived·on_arm_result·_hold_tick 이 다시 부름). 단계를 모두 마치면
+        임무를 DONE 으로 하고 복귀시킨다.
         """
         t = r.task
         while t and t.state == 'IN_PROGRESS':
@@ -967,6 +1410,10 @@ class FleetCore:
                 self.io.log('TASK_DONE', task_id=t.id, robot_id=r.id, visit_id=t.visit_id, order_id=t.order_id,
                             result='OK', reason=f'dur={t.finished_at - t.created:.1f}')
                 r.task = None
+                # [수정 2026-12-11] 작업 지시 47 A(R09-24, T-107): 임무가
+                # 끝난 순간 재배정 비교를 한 번 더(다음 tick 의 _schedule 이
+                # 홈 복귀 허가(_drive)보다 먼저 비교). 넘기는 기준은 그대로
+                self._last_rebalance = float('-inf')
                 # [수정 2026-11-20] T-45: 실측 지도에서도 임무를 마치면 자기 홈
                 # (roadmap.json homes)으로 돌아감. 관리자 이동 명령(MOVE)은 그
                 # 자리에 남음. 가상 매장은 그대로 _go_home
@@ -1009,6 +1456,37 @@ class FleetCore:
                 self.io.arm_job(r.id, t.id, ph[1], ph[2], {'table_id': t.table_id, 'menu': t.menu})
                 self.io.log('ARM_START', task_id=t.id, robot_id=r.id, zone_id=r.node, result=ph[1])
                 return
+            # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주는 동안 섬. 보류
+            # 뒤 재개하면 남은 시간부터 이어 감
+            if ph[0] == 'hold':
+                if t.hold_left < 0:
+                    t.hold_left = ph[2]
+                    self.io.log('HOLD_START', task_id=t.id, robot_id=r.id,
+                                zone_id=r.node, result=ph[1],
+                                reason=f'sec={ph[2]:g}')
+                return
+
+    # [수정 2026-12-16] 작업 지시 66: 신규
+    def _hold_tick(self, r: Robot, dt: float) -> None:
+        """서 있는(hold) 단계의 남은 시간을 줄이고, 다 되면 다음 단계로 넘긴다.
+
+        임무가 보류됐거나 로봇이 끊겼거나 정지 중이면 줄이지 않는다.
+
+        Args:
+            r: 로봇.
+            dt: 지난 tick 부터의 시간(초).
+        """
+        t = r.task
+        if (t is None or t.hold_left < 0 or t.state != 'IN_PROGRESS'
+                or not r.online or r.estop):
+            return
+        # 먼저 확인하고 줄임: tick 사이에 시작해도 정한 시간보다 짧지 않게
+        if t.hold_left > 1e-6:
+            t.hold_left = max(0.0, t.hold_left - dt)
+            return
+        t.hold_left = -1.0
+        t.pi += 1
+        self._run_phase(r)
 
     def _table_side(self, r, table):
         """Service node of a table that can be approached from several sides: the nearest one for this robot, with a
@@ -1229,7 +1707,8 @@ class FleetCore:
                     tb.itineraries.append([(n, self.now), (n, self.now + 5.0)])
             # 시각이 있는 계획: 남은 계획 + 지금 점유(1.5초) + 이동 궤적
             # (itineraries, 궤적 기반 계획기용)
-            elif o.route and self.planner.coordinated and o.route[0].arrive > 0:
+            # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+            elif o.route and o.route[0].arrive > 0:
                 rem = o.route[max(o.idx, 0):]
                 hold = self._hold_estimate(o, at_goal=True)
                 tb.add_plan(o.id, rem, last_hold=hold)
@@ -1278,6 +1757,12 @@ class FleetCore:
             # 뒤 로봇이 막다른 자리까지 들어와 둘 다 멈췄음(W5)
             if t and t.type == 'MOVE' and t.pi + 1 >= len(t.phases):
                 return INF
+            # [수정 2026-12-16] 작업 지시 66: 이벤트 뒤에 서 있을 시간
+            for ph in t.phases[t.pi + 1:] if t else ():
+                if ph[0] == 'move':
+                    break
+                if ph[0] == 'hold':
+                    return max(4.0, ph[2] + 2.0)
             return 4.0
         if o.arm_busy:
             return max(1.0, o.arm_until - self.now) + 2.0
@@ -1289,9 +1774,14 @@ class FleetCore:
         if not o.online or (not o.route and o.task is not None
                             and o.task.state == 'SUSPENDED'):
             return INF
+        # [수정 2026-12-16] 작업 지시 66: 화면을 보여 주며 서 있는 중
+        if o.task is not None and o.task.hold_left >= 0:
+            return max(4.0, o.task.hold_left + 2.0)
         return 4.0
 
-    def _start_move(self, r, goal, mode, replan=False, blocked=frozenset(), allow_flip=True):
+    # [수정 2026-12-15] 작업 지시 58: 인자 blocked 삭제. 조율하지 않는
+    # 플래너의 재계획에서만 값을 넘겼고 그 플래너를 지웠음(T-123)
+    def _start_move(self, r, goal, mode, replan=False, allow_flip=True):
         """로봇 r 의 goal 까지 경로를 계획해 채택한다.
 
         순서: 함께 계획(CCBS) -> 방금 못 간 노드 피하기 -> 기본 계획 ->
@@ -1303,7 +1793,6 @@ class FleetCore:
             goal: 목적 지점(노드 또는 지점 이름).
             mode: NORMAL, GUIDE, YIELD.
             replan: 진행 중 경로의 재계획(기록 REPLAN, _adopt 참고).
-            blocked: 계획에서 뺄 노드(조율하지 않는 재계획).
             allow_flip: 함께 계획·우선순위 뒤집기 허용.
 
         Returns:
@@ -1338,13 +1827,15 @@ class FleetCore:
         # 목적지 도착 뒤 점유: park 로 복귀면 계속, 아니면 5초
         hold = INF if (r.returning and goal == r.park) else 5.0
         req = PlanRequest(r.id, start, goal, t0, speed, goal_hold=hold,
-                          blocked=blocked, overhead=ov)
+                          overhead=ov)
         c0 = time.perf_counter()  # 계획 시간(plan_ms) 측정
         steps = None
         # 함께 계획하는 계획기(CCBS): 움직이는 다른 로봇과 함께 계획
-        if self.planner.joint and allow_flip and not blocked:
+        # [수정 2026-12-15] 작업 지시 58: 아래 조건들에서 blocked 와 플래너
+        # 조율 여부 삭제(늘 같은 값)
+        if self.planner.joint and allow_flip:
             steps = self._plan_joint(r, req)
-        if steps is None and not blocked and r.avoid_node and self.now < r.avoid_until \
+        if steps is None and r.avoid_node and self.now < r.avoid_until \
                 and r.avoid_node not in (goal, start):
             # the robot just failed to reach this node (obstacle, Nav2 gave up): look for a way round it first
             steps = self.planner.plan(self.graph, PlanRequest(r.id, start, goal, t0, speed, goal_hold=hold,
@@ -1357,13 +1848,14 @@ class FleetCore:
         # 우선순위를 뒤집지 않음. 그러면 서로 끝없이 자리를 바꿈
         quiet = bool(self.graph.map_id) and r.task is None and mode != 'YIELD'
         # 먼 우회이거나 계획이 없으면 길을 막은 유휴 로봇을 비키고 다시 계획
-        if self.prefer_yield and self.planner.coordinated and not blocked and mode != 'YIELD' and not quiet \
+        if self.prefer_yield and mode != 'YIELD' and not quiet \
                 and (steps is None or self._long_way(steps, start, goal)) and self._make_way(r, start, goal):
             # an idle robot stood in the way and is stepping aside now: plan again, the short way is opening up
             steps = self.planner.plan(self.graph, req, self._table(r)) or steps
         # 우회 대신 기다리거나 물러서기(_yield_instead)
-        if steps is not None and self.prefer_yield and self.planner.coordinated and not self.planner.joint \
-                and not blocked and not r.heading and mode != 'YIELD' and not quiet:
+        if steps is not None and self.prefer_yield \
+                and not self.planner.joint \
+                and not r.heading and mode != 'YIELD' and not quiet:
             alt = self._yield_instead(r, req, steps, goal, mode)
             if alt == 'RETREAT':                      # stepped aside; the move continues from the side spot
                 self.m['plan_calls'] += 1
@@ -1372,7 +1864,7 @@ class FleetCore:
             steps = alt or steps
         # [수정 2026-11-17] T-24: 마주 본 두 로봇이 1초마다 서로 뒤집어
         # 아무도 출발하지 못했음. 뒤집힌 쪽은 FLIP_HOLD 동안 되뒤집지 못함
-        if steps is None and self.planner.coordinated and allow_flip \
+        if steps is None and allow_flip \
                 and not quiet and self.now >= r.no_flip_until:
             steps = self.planner.plan(
                 self.graph, req, self._table(r, optimistic=True))
@@ -1417,7 +1909,7 @@ class FleetCore:
         # [수정 2026-11-18] W8-3: 계획 성공이면 실패 묶음을 지움
         r.plan_fail = None
         # [수정 2026-11-17] T-23: 계획에 든 대기와 양보하지 않은 이유를 기록
-        self._log_plan_notes(r, steps, start, goal, mode, blocked)
+        self._log_plan_notes(r, steps, start, goal, mode)
         self._adopt(r, steps, goal, mode, replan)
         return True
 
@@ -1447,7 +1939,7 @@ class FleetCore:
         return ''
 
     def _log_plan_notes(self, r: Robot, steps: list, start: str, goal: str,
-                        mode: str, blocked: frozenset) -> None:
+                        mode: str) -> None:
         """채택한 계획의 대기(PLAN_WAIT)와 우회 이유(YIELD_SKIP)를 기록함.
 
         Args:
@@ -1456,12 +1948,12 @@ class FleetCore:
             start: 출발 노드.
             goal: 목적 노드.
             mode: 주행 모드.
-            blocked: 계획에서 뺀 노드(조율하지 않는 재계획).
         """
         if len(steps) < 2 or mode == 'YIELD':
             return
         task_id = r.task.id if r.task else ''
-        if self.planner.coordinated and steps[0].arrive > 0:
+        # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+        if steps[0].arrive > 0:
             waits = [(i, s.depart - s.arrive) for i, s in enumerate(steps[:-1])
                      if s.depart - s.arrive > 1.0]
             if waits:
@@ -1483,11 +1975,11 @@ class FleetCore:
             return
         limit = max(short * self.yield_detour_ratio,
                     short + self.yield_detour_min)
-        if blocked:
-            why = 'uncoordinated_replan'
-        elif not self.prefer_yield:
+        # [수정 2026-12-15] 작업 지시 58: 조율하지 않는 재계획 사유 삭제(그런
+        # 재계획이 없음)
+        if not self.prefer_yield:
             why = 'prefer_yield_off'
-        elif not self.planner.coordinated or self.planner.joint:
+        elif self.planner.joint:
             why = 'planner_without_yield'
         elif length <= limit:
             why = 'below_threshold'
@@ -1907,7 +2399,12 @@ class FleetCore:
 
     def _plan_joint(self, r, req):
         """Joint planners (CCBS): plan `r` together with every other robot that is on its way somewhere."""
-        others = [o for o in self.robots.values() if o.id != r.id and not o.estop and (o.route or o.pending_goal)]
+        # [수정 2026-12-14] 작업 지시 53(T-121): 막힌 길에서 기다리는 로봇은
+        # 빼서(서 있는 로봇으로 예약표에 남음) 기다림을 끊지 않음
+        others = [o for o in self.robots.values()
+                  if o.id != r.id and not o.estop
+                  and (o.route or o.pending_goal)
+                  and (o.route or self.now >= o.blk_hold_until)]
         if not others:
             return None
         reqs = [req] + [self._request(o, o.pending_goal[0] if o.pending_goal else o.goal,
@@ -1950,6 +2447,10 @@ class FleetCore:
         # 다시 시도할 시각이 됐고 양보 상대가 지나갔으면 원래 목적지로
         if r.pending_goal and self.now >= r.pending_goal[2] and self._yield_done(r):
             g, mode, _ = r.pending_goal
+            # [수정 2026-12-14] 작업 지시 53(T-121): 알람 뒤 재시도는 우회
+            # 횟수를 비우고 처음부터(10 초 기다림 → 우회 → 알람)
+            if r.blk_retry_at and self.now >= r.blk_retry_at:
+                self._block_restart(r, 'auto')
             self._start_move(r, g, mode, replan=True)
         # 경로 없음, route[0] 으로 가는 중, 허가한 구간을 주행 중이면 할 일 없음
         if not r.route or r.idx < 0 or r.idx != r.granted:
@@ -1957,7 +2458,8 @@ class FleetCore:
         if r.idx >= len(r.route) - 1:  # 마지막 노드: 허가할 구간 없음
             return
         # 시각이 있는 계획: 출발 시각 전에는 허가하지 않음
-        timed = self.planner.coordinated and r.route[0].arrive > 0
+        # [수정 2026-12-15] 작업 지시 58: 플래너 조율 여부 조건 삭제
+        timed = r.route[0].arrive > 0
         cur = r.route[r.idx]
         if timed:
             if self.now < cur.depart - 0.05:
@@ -2087,11 +2589,10 @@ class FleetCore:
         if mutual and not stuck and self._rank(r) > self._rank(o) and \
                 self.now - r.wait_since < 2.5 * self.stall_timeout:
             return
-        # 비조율 계획기는 다른 로봇이 잡은 노드를 빼고 다시 계획
-        blocked = frozenset(n for x in self.robots.values() if x.id != r.id for n in x.held)
+        # [수정 2026-12-15] 작업 지시 58: 다른 로봇이 잡은 노드를 빼고 다시
+        # 계획하던 분기 삭제(조율하지 않는 플래너 전용이었음, T-123)
         self.m['replans'] += 1
-        ok = self._start_move(r, r.goal, r.mode, replan=True,
-                              blocked=blocked if not self.planner.coordinated else frozenset())
+        ok = self._start_move(r, r.goal, r.mode, replan=True)
         # 새 계획의 첫 구간이 비어 있으면 끝
         if ok and r.route and len(r.route) > 1 and self._blocker(r.route[1].node, r.id) is None:
             return
@@ -2223,16 +2724,16 @@ class FleetCore:
             self.io.cancel_route(r.id)
         self.m['retreats'] += 1
         r.plan_version += 1
-        timed = self.planner.coordinated
+        # [수정 2026-12-15] 작업 지시 58: 시각 없는(0.0) 물러나기 경로 삭제.
+        # 모든 플래너가 시각을 계획함
         t, steps = self.now, []
         for a, b in zip(path, path[1:] + [None]):
             # [수정 2026-11-18] W6: 물러나는 구간에도 구간 지연 포함
             dt = (self.plan_overhead + self.graph.dist(a, b) / self.speed
                   if b else 4.0)
-            steps.append(Step(a, t if timed else 0.0, t if timed else 0.0))
+            steps.append(Step(a, t, t))
             t += dt
-        if timed:
-            steps[-1].depart = t
+        steps[-1].depart = t
         r.route, r.idx, r.granted = steps, 0, 0
         r.wait_since, r.blocked_by = None, ''
         # [수정 2026-11-17] T-26: 비켜 준 유휴 로봇이 원래 노드로 돌아감.
@@ -2314,7 +2815,16 @@ class FleetCore:
             r.still_pos, r.still_since = (x, y), self.now
         if r.online:
             r.dist += math.hypot(x - r.x, y - r.y)
-        r.x, r.y, r.yaw, r.battery, r.charging, r.reported_state, r.online = x, y, yaw, battery, charging, state, True
+        # [수정 2026-12-11] 작업 지시 47 B(T-108): 배터리는 판단값으로
+        was_charging = r.charging
+        r.x, r.y, r.yaw = x, y, yaw
+        # [수정 2026-12-14] 작업 지시 52(T-120): 로봇 보고 충전은
+        # charge_reported 에, r.charging 은 _battery_in 이 보고·판단을 합침.
+        # 로봇이 충전 끝을 알리면 다음 원값은 뜀이어도 바로 받아들임
+        if r.charge_reported and not charging:
+            r.batt_acc, r.batt_pend = None, None
+        r.charge_reported, r.reported_state, r.online = charging, state, True
+        self._battery_in(r, battery, was_charging)
         # [수정 2026-11-27] T-67: 보고마다 배터리 낮음 상태 갱신
         self._battery_low(r)
         # 실측 지도의 한가한 로봇: 보고 위치에서 가장 가까운 노드가 비었으면
@@ -2340,6 +2850,9 @@ class FleetCore:
         reached = min(reached, len(r.route) - 1)
         if reached > 0:
             r.fail_count = 0                                  # a segment was driven: earlier failures are history
+            # [수정 2026-12-11] 작업 지시 48 A(T-111): 나아갔으면 정지 결과
+            # 묶음과 알람 표시를 지움
+            r.estop_stale, r.estop_stuck = None, False
         r.idx = reached
         r.node = r.route[reached].node
         r.heading = ''
@@ -2381,6 +2894,8 @@ class FleetCore:
         if not r or plan_version != r.plan_version:
             return                                            # late result of an old plan: ignore
         if success:
+            # [수정 2026-12-11] 작업 지시 48 A(T-111)
+            r.estop_stale = None
             if r.route:
                 self.on_route_progress(rid, plan_version, len(r.route) - 1)
             return
@@ -2389,6 +2904,25 @@ class FleetCore:
         r.route = None
         if r.estop:
             return                                            # stopped by the operator: the task is already suspended
+        # [수정 2026-12-11] 작업 지시 48 A(R05-08, T-111): E_STOP 결과가 같은
+        # 목적지로 ESTOP_STUCK_SEC 넘게 이어지면 정지가 풀리지 않은 것으로
+        # 보고 ESTOP_STUCK 실패로 처리(아래 일반 실패 길: 다시 계획하지 않고
+        # 임무 보류, 임무 없는 복귀는 포기). 알람은 한 번
+        if reason == 'E_STOP':
+            goal = r.pending_goal[0] if r.pending_goal else r.goal
+            if r.estop_stale is None or r.estop_stale[0] != goal:
+                r.estop_stale = [goal, self.now]
+            waited = self.now - r.estop_stale[1]
+            if waited > ESTOP_STUCK_SEC:
+                r.estop_stale, r.estop_stuck = None, True
+                reason = 'ESTOP_STUCK'
+                self.io.log('ALERT', robot_id=r.id,
+                            task_id=r.task.id if r.task else '',
+                            zone_id=goal, result='ADMIN_NOTIFIED',
+                            reason=f'ESTOP_STUCK goal={goal} '
+                                   f'for={waited:.0f}s')
+        else:
+            r.estop_stale = None
         # [수정 2026-12-05] 작업 지시 28 7번(A-12): 정지가 풀린 로봇의 E_STOP
         # 결과는 해제 직후 로봇이 아직 옛 생존 신호(정지 목록, 0.2 s 주기)로
         # 판단해 새 경로를 돌려준 것. 재시도 횟수(fail_count)를 쓰지 않고
@@ -2407,7 +2941,14 @@ class FleetCore:
         # [수정 2026-12-05] 작업 지시 30 R05-01: DOCK_NO_ENTRY(로봇이 도크
         # 한 노드 경로를 거절)도 같음. 도크로 들어가던 로봇의 다음 경로는
         # _start_move 가 도크 앞 노드에서 시작하게 함(_leave_dock_approach)
-        if reason in ('NAV2_FAILED', 'REJECTED', 'FMS_RESTART',
+        # [수정 2026-12-14] 작업 지시 53(T-121): NAV2_FAILED 는 막힌 길 처리
+        # (10 초 기다림 → 우회 → 알람 → 20 초마다 재시도)로. fail_count 를
+        # 쓰지 않음. 전에는 노드 도착 때 fail_count 가 0 이 되어 두 길이 막히면
+        # A·B 우회를 끝없이 반복했음(2026-12-14 실기기 M0027)
+        if reason == 'NAV2_FAILED':
+            self._block_nav2(r, plan_version)
+            return
+        if reason in ('REJECTED', 'FMS_RESTART',
                       'DOCK_BLOCKED', 'DOCK_NO_ENTRY') \
                 and r.fail_count < self.route_retries:
             # Exception handling: the robot stands somewhere between two nodes. Take it back onto the roadmap (the
@@ -2446,11 +2987,108 @@ class FleetCore:
               and r.park == r.home):
             self._home_give_up(r, f'route={reason}')
 
+    # [수정 2026-12-14] 작업 지시 53(T-121): 신규
+    def _block_nav2(self, r: Robot, plan_version: int) -> None:
+        """NAV2_FAILED 막힌 길 처리: 기다림 → 같은 길 → 우회 → 알람.
+
+        막힌 노드(heading)의 첫 실패면 돌아온 자리에서 block_wait 초 기다린
+        뒤 같은 길로 다시 간다(BLOCK_WAIT). 같은 노드에서 또 실패하면 그
+        노드를 60 초 피해 우회한다(우회 1회, ROUTE_RETRY detour=n/max).
+        우회를 block_detour_max 번 쓴 뒤 또 막히면 다시 계획하지 않고 서서
+        PATH_BLOCKED 알람(이력 1회)을 내고 block_retry_sec 뒤 처음부터 다시
+        시도한다. 횟수는 (임무, 목적지) 단위로 누적되고 노드를 지나가도
+        지우지 않는다. 임무는 보류하지 않는다(IN_PROGRESS).
+
+        Args:
+            r: 로봇.
+            plan_version: 실패한 경로 번호(기록용).
+        """
+        goal, mode = (r.pending_goal[0], r.pending_goal[1]) \
+            if r.pending_goal else (r.goal, r.mode)
+        key = (r.task.id if r.task else '', goal)
+        if r.blk_key != key:
+            r.blk_key, r.blk_seg, r.blk_detours = key, '', 0
+            r.blk_retry_at = 0.0
+        self.m['route_retries'] += 1
+        failed = r.heading if r.heading != r.node else ''
+        seg = failed or r.node
+        tid = r.task.id if r.task else ''
+        count = f'detour={r.blk_detours}/{self.block_detour_max}'
+        if r.blk_seg != seg:  # 이 노드에서 처음 막힘: 기다렸다 같은 길로
+            r.blk_seg = seg
+            r.blk_hold_until = self.now + self.block_wait
+            r.pending_goal = (goal, mode, r.blk_hold_until)
+            self.io.log('BLOCK_WAIT', robot_id=r.id, task_id=tid,
+                        zone_id=goal, plan_version=plan_version,
+                        reason=f'NAV2_FAILED at={seg} '
+                               f'wait={self.block_wait:g}s {count}')
+            return
+        if r.blk_detours < self.block_detour_max:  # 또 막힘: 우회
+            r.blk_detours += 1
+            if failed:
+                r.avoid_node, r.avoid_until = failed, self.now + 60.0
+                self._rejoin(r, avoid={failed})
+            r.pending_goal = (goal, mode, self.now + 1.5)
+            self.io.log('ROUTE_RETRY', robot_id=r.id, task_id=tid,
+                        zone_id=goal, plan_version=plan_version,
+                        reason=f'NAV2_FAILED at={seg} detour='
+                               f'{r.blk_detours}/{self.block_detour_max}')
+            return
+        # 우회 한도를 넘음: 서서 알람, block_retry_sec 뒤 처음부터
+        if r.blk_alarm_since is None:
+            r.blk_alarm_since = self.now
+            self.io.log('ALERT', robot_id=r.id, task_id=tid, zone_id=goal,
+                        result='ADMIN_NOTIFIED',
+                        reason=f'PATH_BLOCKED at={seg} {count}')
+        r.blk_retry_at = self.now + self.block_retry_sec
+        r.blk_hold_until = r.blk_retry_at
+        r.pending_goal = (goal, mode, r.blk_retry_at)
+        self.io.log('PATH_BLOCKED', robot_id=r.id, task_id=tid, zone_id=goal,
+                    plan_version=plan_version,
+                    reason=f'at={seg} {count} retry_in='
+                           f'{self.block_retry_sec:g}s for='
+                           f'{self.now - r.blk_alarm_since:.0f}s')
+
+    # [수정 2026-12-14] 작업 지시 53(T-121): 신규
+    def _block_restart(self, r: Robot, why: str) -> None:
+        """알람 뒤 재시도: 우회 횟수를 비우고 처음부터(알람은 유지).
+
+        Args:
+            r: 로봇.
+            why: 기록용(auto = block_retry_sec 경과, admin = RETRY_TASK).
+        """
+        self.io.log('BLOCK_RETRY', robot_id=r.id,
+                    task_id=r.task.id if r.task else '',
+                    zone_id=r.blk_key[1] if r.blk_key else '', reason=why)
+        r.blk_seg, r.blk_detours, r.blk_retry_at = '', 0, 0.0
+
+    # [수정 2026-12-14] 작업 지시 53(T-121): 신규
+    def _block_clear(self, r: Robot, why: str) -> None:
+        """막힌 길 횟수와 알람을 지운다(도착·취소·재할당).
+
+        Args:
+            r: 로봇.
+            why: 기록용.
+        """
+        if r.blk_key is None and r.blk_alarm_since is None:
+            return
+        if r.blk_alarm_since is not None:
+            self.io.log('BLOCK_CLEAR', robot_id=r.id,
+                        zone_id=r.blk_key[1] if r.blk_key else '',
+                        reason=f'{why} after='
+                               f'{self.now - r.blk_alarm_since:.0f}s')
+        r.blk_key, r.blk_seg, r.blk_detours = None, '', 0
+        r.blk_hold_until, r.blk_retry_at = 0.0, 0.0
+        r.blk_alarm_since = None
+
     def _arrived(self, r):
         """경로 끝 도착: 비켜 서기면 대기, 복귀면 끝, 임무면 다음 단계."""
         r.route, r.yield_note = None, ''
         if r.pending_goal:                                    # we only stepped aside; continue later
             return
+        # [수정 2026-12-14] 작업 지시 53(T-121): 목적지 도착이면 막힌 길
+        # 횟수·알람을 지움
+        self._block_clear(r, 'arrived')
         if r.returning:
             r.returning = False
             self.io.log('HOME', robot_id=r.id, zone_id=r.node)
@@ -2479,6 +3117,18 @@ class FleetCore:
             r = self.robots[arm_id]
             self.io.log('ARM_DONE', task_id=task_id, robot_id=arm_id, zone_id=r.node, result='OK' if success else 'FAIL',
                         reason=reason)
+            # [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 정지로 취소한
+            # 작업의 결과는 팔을 놓는 신호로만 씀(재개한 임무를 덮지 않음).
+            # 정지 중 성공했으면 그 팔 단계는 끝난 것으로 넘김
+            if r.arm_stop_at >= 0:
+                t = r.task
+                if (success and t and t.id == task_id
+                        and t.state == 'SUSPENDED'
+                        and t.phases[t.pi][0] == 'arm'):
+                    t.pi += 1
+                self._arm_stop_done(
+                    r, f'{"OK" if success else reason or "FAIL"}')
+                return
             r.arm_busy = ''
             t = r.task
             if not t or t.id != task_id or t.state != 'IN_PROGRESS':
@@ -2537,15 +3187,70 @@ class FleetCore:
             state=state if state in device_state.STATE else 'UNKNOWN',
             job=job, task_id=task_id, error=error, t=self.now)
 
+    # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 신규
+    def on_arm_joints(self, arm_id: str, deg: list) -> None:
+        """조리 팔 구동부가 낸 관절값(/<arm>/joint_states, 도)을 저장한다.
+
+        Args:
+            arm_id: cook_arm_a 또는 cook_arm_b.
+            deg: 관절 6개(도).
+        """
+        if arm_id in RECOVER_RES and len(deg) >= 6:
+            self.arm_joints[arm_id] = (self.now, [float(v) for v in deg[:6]])
+
+    def _off_base(self, arm_id: str) -> str:
+        """팔이 대기 자세에 닿아 있지 않은 이유('' 면 닿음)."""
+        got = self.arm_joints.get(arm_id)
+        if got is None or self.now - got[0] > COOK_ARM_JOINTS_STALE:
+            return f'{arm_id} 관절값 보고 없음'
+        base = self.cook_arm_base.get(arm_id)
+        if base is None:
+            return f'{arm_id} 대기 자세 모름'
+        err = max(abs(a - b) for a, b in zip(got[1], base, strict=False))
+        if err >= self.cook_arm_tol:
+            return (f'{arm_id} 대기 자세에서 {err:.0f}도 벗어남'
+                    f'(기준 {self.cook_arm_tol:g}도 미만)')
+        return ''
+
+    def _tool_retry_block(self, j) -> str:
+        """도구 동작 셀 작업 재시도를 막는 이유('' 면 가능).
+
+        보류된 COOK 의 다음 팔 공정이 도구 동작 셀 작업(TOOL_CELL_JOBS)
+        이면 두 팔 관절값이 대기 자세(base) 닿음 기준 안이어야 한다.
+
+        Args:
+            j: 그 COOK 의 CookJob(None 이면 막지 않음).
+        """
+        if j is None:
+            return ''
+        nxt = next((op for op in j.ops[j.pc:] if op[0] == 'arm'), None)
+        if not nxt or nxt[1] != 'CELL' or nxt[2] not in TOOL_CELL_JOBS:
+            return ''
+        why = [w for w in (self._off_base(a) for a in RECOVER_ORDER) if w]
+        return ', '.join(why)
+
     def _arm_report(self, arm_id: str) -> dict | None:
         """최근 3초 안에 받은 팔 보고. 없거나 끊겼으면 None."""
         rep = self.arm_reports.get(arm_id)
         return rep if rep and self.now - rep['t'] <= 3.0 else None
 
+    # [수정 2026-12-11] 작업 지시 45 B-16(T-104): 보고를 한 번도 받지 못한
+    # 조리 팔은 관제가 시킨 작업으로 추정한 "대기" 대신 "연결 안 됨"
     def _cook_arm_device(self, arm_id: str, letter: str) -> dict:
-        """조리 팔의 기기 상태(화면용). 팔이 보고한 오류가 있으면 그것을,
-        보고가 끊겼으면 OFFLINE 을, 보고를 받은 적이 없으면 관제가 시킨
-        작업으로 추정한 상태를 돌려준다."""
+        """조리 팔의 기기 상태(화면용).
+
+        팔이 보고한 오류가 있으면 그것을, 보고가 끊겼으면 OFFLINE(연결
+        두절)을, 보고를 한 번도 받지 못했으면 OFFLINE(연결 안 됨,
+        never_reported=True)을 돌려준다. 보고를 받지 못한 팔은 조리를 받는
+        매장(가상 매장 또는 cooking)일 때만 통신 이상 오류로 친다.
+
+        Args:
+            arm_id: 조리 팔 id(cook_arm_a, cook_arm_b).
+            letter: 팔 자원 글자('A', 'B').
+
+        Returns:
+            device_state.report() 형식의 dict. 오류면 since(시작 시각).
+        """
         if arm_id in self.arm_reports:
             rep = self._arm_report(arm_id)
             if rep is None:
@@ -2554,17 +3259,29 @@ class FleetCore:
                 out = device_state.report('FAULT_HANDLING', rep['error'])
             else:
                 out = device_state.arm_state(self._arm_job_of(letter))
-            if out['error'] not in ('', 'NO_ERROR'):
-                out['since'] = self.arm_fault_since.setdefault(
-                    arm_id, self.now)
-            else:
-                self.arm_fault_since.pop(arm_id, None)
-            return out
-        return device_state.arm_state(self._arm_job_of(letter))
+        else:
+            cook_on = not self.graph.map_id or self.cooking
+            out = device_state.report(
+                'OFFLINE', 'COMMUNICATION_ERROR' if cook_on else None)
+            out.update(ko='연결 안 됨', never_reported=True)
+        if out['error'] not in ('', 'NO_ERROR'):
+            out['since'] = self.arm_fault_since.setdefault(arm_id, self.now)
+        else:
+            self.arm_fault_since.pop(arm_id, None)
+        return out
 
     def _serving_arm(self, r: Robot) -> dict:
-        """AMR 에 붙은 서빙 팔의 상태(화면용)."""
+        """AMR 에 붙은 서빙 팔의 상태(화면용).
+
+        [수정 2026-12-11] 작업 지시 47 D(T-110): 로봇이 OFFLINE 을 보고하면
+        offline=True 와 ko(통신 이상 오류가 없으면 '연결 안 됨' = 팔 보고를
+        받은 적 없음, 있으면 '연결 두절')를 더함.
+        """
         rep = self._arm_report(r.id)
+        if rep and rep['state'] == 'OFFLINE':
+            return dict(state='OFFLINE', job='', error=rep['error'],
+                        reported=True, offline=True,
+                        ko='연결 두절' if rep['error'] else '연결 안 됨')
         if rep:
             return dict(state=rep['state'], job=rep['job'],
                         error=rep['error'], reported=True)
@@ -2585,11 +3302,20 @@ class FleetCore:
                                  and not r.charging
                                  and r.battery < self.critical_battery),
             'OFF_NODE': self._off_node(r),
-            'ARM_ERROR': bool(arm and arm['error']),
+            # [수정 2026-12-11] 작업 지시 47 D(T-110): OFFLINE 보고는 오류 아님
+            'ARM_ERROR': bool(arm and arm['error']
+                              and arm['state'] != 'OFFLINE'),
+            # [수정 2026-12-11] 작업 지시 47 D(T-110): 서빙 팔 연결 안 됨·두절
+            'ARM_OFFLINE': r.online and self._serving_arm_offline(r),
             # [수정 2026-12-01] T-69 보완: 홈 복귀를 포기한 동안(새 임무·GO_HOME
             # 이 오거나 홈에 서면 풀림). 관리자 화면 알람 목록이 이 키를 봄
             'HOME_RETURN_FAIL': r.home_failed and not (
                 r.node == r.home and not r.heading),
+            # [수정 2026-12-11] 작업 지시 48 A(T-111): 정지 상태에서 풀리지
+            # 않음(새 임무·재시도·한 구간 주행이면 풀림)
+            'ESTOP_STUCK': r.estop_stuck,
+            # [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘(우회 한도 뒤)
+            'PATH_BLOCKED': r.blk_alarm_since is not None,
         }
         for kind, on in active.items():
             if on:
@@ -2606,7 +3332,9 @@ class FleetCore:
                         result='ADMIN_NOTIFIED',
                         reason=f'CRITICAL_BATTERY battery={r.battery:.1f}% '
                                f'< {self.critical_battery:.0f}%')
-        elif r.battery >= self._resume_level():
+        # [수정 2026-12-11] 작업 지시 47 B(T-108): 낮음이 풀린 뒤에만 다시 남김
+        # (판단값이 4 ↔ 31 % 를 오갈 때 1초에 여러 번 남던 것)
+        elif r.battery >= self._resume_level() and not self._battery_low(r):
             r.crit_alarmed = False
 
     def _unavailable_reason(self, r: Robot) -> str:
@@ -2627,6 +3355,8 @@ class FleetCore:
             return 'ARM_BUSY'
         if self._battery_low(r):  # [수정 2026-11-27] T-67
             return 'LOW_BATTERY'
+        if self._charge_blocks(r):  # [수정 2026-12-14] 작업 지시 52(T-120)
+            return 'CHARGING'
         return ''
 
     def on_doneness(self, task_id, decision, stamp):
@@ -2667,6 +3397,45 @@ class FleetCore:
         else:
             self.io.log('PLAN_FAIL_ALERT', robot_id=r.id, zone_id=goal,
                         result='FAIL', reason=waited)
+
+    # [수정 2026-12-11] 작업 지시 48 B(T-112): RETRY_TASK 의 로봇 임무 재개를
+    # 팔 정지 결과 뒤 재개에서도 쓰게 떼어 냄(내용은 그대로)
+    def _resume_robot_task(self, r: Robot, t: Task) -> None:
+        """보류된 로봇 임무를 멈춘 단계부터 다시 수행한다.
+
+        Args:
+            r: 임무를 맡은 로봇.
+            t: 보류된 임무.
+        """
+        r.arm_resume = ''
+        t.state, t.reason = 'IN_PROGRESS', ''
+        r.fail_count = 0
+        # [수정 2026-11-18] W8-3: 재개하면 계획 실패 시간을 새로 셈
+        r.plan_fail = None
+        # [수정 2026-12-11] 작업 지시 48 A(T-111): 정지 결과도 새로 셈
+        r.estop_stale, r.estop_stuck = None, False
+        self._event(t, 'RESUMED')
+        self._run_phase(r)
+
+    # [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 신규
+    def _arm_stop_done(self, r: Robot, why: str) -> None:
+        """정지로 취소한 서빙 팔 작업이 끝났다(결과 도착 또는 시간 초과).
+
+        팔을 놓고, 그 사이 재개를 요청받은 임무가 아직 그 로봇의 보류
+        임무이고 로봇이 정지 중이 아니면 재개한다.
+
+        Args:
+            r: 로봇.
+            why: 기록용(결과 또는 timeout).
+        """
+        r.arm_stop_at, r.arm_busy = -1.0, ''
+        tid, r.arm_resume = r.arm_resume, ''
+        t = self.tasks.get(tid) if tid else None
+        self.io.log('ARM_STOP_RESULT', task_id=tid, robot_id=r.id,
+                    result='RESUME' if t else 'HOLD', reason=why)
+        if (t is not None and r.task is t and t.state == 'SUSPENDED'
+                and not r.estop):
+            self._resume_robot_task(r, t)
 
     def _suspend(self, t, reason):
         """임무를 보류(SUSPENDED)하고 기록·이벤트를 낸다(RETRY_TASK 로 재개)."""
@@ -3018,7 +3787,8 @@ class FleetCore:
         Args:
             cmd: GO_HOME, MOVE_TO_VERTEX, SET_SCHEDULER, SET_PLANNER, PAUSE,
                 ESTOP, SET_STANDBY, RESUME, RETRY_TASK, REASSIGN, CANCEL_TASK,
-                SET_GUIDE_TABLE, ARM_RECOVER. ESTOP·RESUME 은 target ALL
+                ARM_RECOVER([수정 2026-12-11] 작업 지시 48 D: SET_GUIDE_TABLE
+                삭제). ESTOP·RESUME 은 target ALL
                 이면 전체 비상 정지·재개(_all_stop). 전체 정지 중 개별
                 RESUME·RETRY_TASK 는 거절.
             target: 로봇 id, 임무 id 또는 알고리즘 이름(명령에 따라).
@@ -3054,6 +3824,8 @@ class FleetCore:
                     self._stop_route(r)
                 if r.arm_busy:
                     self.io.cancel_arm(r.id)
+                    # [수정 2026-12-11] 작업 지시 48 B(T-112): 결과 대기 시작
+                    r.arm_stop_at = self.now
                 r.pending_goal = None
                 self.io.log('PAUSE', robot_id=r.id, zone_id=r.node, reason=arg)
                 if r.task and r.task.state == 'IN_PROGRESS':
@@ -3080,6 +3852,8 @@ class FleetCore:
                     self._stop_route(r)
                 if r.arm_busy:
                     self.io.cancel_arm(r.id)
+                    # [수정 2026-12-11] 작업 지시 48 B(T-112): 결과 대기 시작
+                    r.arm_stop_at = self.now
                 r.pending_goal = None
                 self.io.log('ESTOP', robot_id=r.id, zone_id=r.node, reason=arg)
                 if r.task and r.task.state == 'IN_PROGRESS':
@@ -3111,6 +3885,16 @@ class FleetCore:
                 return True, f'{target} resumed'
             if cmd == 'RETRY_TASK':  # target: 보류된 임무 id
                 t = self.tasks[target]
+                # [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 알람 중인
+                # 임무(IN_PROGRESS)는 기다리지 않고 바로 처음부터 다시 시도
+                br = self.robots.get(t.robot_id)
+                if (t.state == 'IN_PROGRESS' and br and br.task is t
+                        and br.blk_alarm_since is not None and br.pending_goal):
+                    self._block_restart(br, 'admin')
+                    br.pending_goal = (br.pending_goal[0], br.pending_goal[1],
+                                       self.now)
+                    br.blk_hold_until = 0.0
+                    return True, 'path blocked: retrying now'
                 if t.state != 'SUSPENDED':
                     return False, 'task is not suspended'
                 if t.type == 'COOK':
@@ -3133,6 +3917,15 @@ class FleetCore:
                         self.io.log('CMD_REJECT', task_id=t.id, result=cmd,
                                     reason=msg)
                         return False, msg
+                    # [수정 2026-12-11] 작업 지시 47 C-1(T-109): 도구 동작 셀
+                    # 작업은 처음 자세부터 다시 하므로 두 팔이 대기 자세일 때만
+                    off = self._tool_retry_block(j)
+                    if off:
+                        msg = ("먼저 '대기 자세로'(ARM_RECOVER)를 누르세요. "
+                               f'({off})')
+                        self.io.log('CMD_REJECT', task_id=t.id, result=cmd,
+                                    reason=msg)
+                        return False, msg
                     t.state = 'IN_PROGRESS'
                     # [수정 2026-12-05] 작업 지시 32: 보류 사유를 지움(전에는
                     # 남아 화면·기록에 옛 사유가 보였음)
@@ -3142,12 +3935,17 @@ class FleetCore:
                 r = self.robots[t.robot_id]
                 if r.estop:
                     return False, 'robot is still in E-STOP; RESUME it first'
-                t.state, t.reason = 'IN_PROGRESS', ''
-                r.fail_count = 0
-                # [수정 2026-11-18] W8-3: 재개하면 계획 실패 시간을 새로 셈
-                r.plan_fail = None
-                self._event(t, 'RESUMED')
-                self._run_phase(r)
+                # [수정 2026-12-11] 작업 지시 48 B(R05-07, T-112): 정지로 취소한
+                # 서빙 팔 작업의 결과가 아직 없으면 보류인 채로 두고, 결과가
+                # 오면(또는 ARM_STOP_WAIT 뒤) 재개. 전에는 바로 팔 작업을 다시
+                # 보내 늦게 온 옛 취소 결과가 재개한 임무를 다시 보류했음
+                if r.arm_stop_at >= 0:
+                    r.arm_resume = t.id
+                    self.io.log('ARM_STOP_WAIT', task_id=t.id, robot_id=r.id,
+                                result='RESUME_LATER', reason=r.arm_busy)
+                    return True, (f'팔 정지 결과 대기: {r.id} 서빙 팔 결과가 '
+                                  f'오면(최대 {ARM_STOP_WAIT:g}초) 재개')
+                self._resume_robot_task(r, t)
                 return True, 'task resumed from the failed step'
             if cmd == 'REASSIGN':  # 보류 임무를 대기열로
                 t = self.tasks[target]
@@ -3155,18 +3953,25 @@ class FleetCore:
                     return False, 'only a suspended AMR task can be reassigned'
                 if t.carrying:
                     return False, 'food/dishes already loaded on the AMR: cannot hand over, remake required'
+                # [수정 2026-12-16] 작업 지시 66: 도착 문구를 보이던 중 보류된
+                # 안내는 손님이 이미 자리에 있으므로 처음부터 다시 하지 않음
+                if ('event', 'ARRIVED') in t.phases[:t.pi]:
+                    return False, ('손님이 이미 자리에 도착함: 재시도'
+                                   '(RETRY_TASK)나 취소(CANCEL_TASK)를 하세요.')
                 old = self.robots.get(t.robot_id)
                 if old:
                     old.task = None
+                    # [수정 2026-12-14] 작업 지시 53(T-121)
+                    self._block_clear(old, 'reassigned')
                     # [수정 2026-12-01] T-69: 실측 지도에서도 홈으로
                     self._release(old, t.id, 'reassigned')
                 t.robot_id, t.state, t.pi, t.reason = '', 'PENDING', 0, ''
                 self._event(t, 'REASSIGNED')
                 return True, 'task returned to the queue'
-            # [수정 2026-12-05] 작업 지시 28 10.3: 안내 임무의 테이블 바꾸기
-            # (손님을 만나기 전, Central Control 의 자리 점유 재확인)
-            if cmd == 'SET_GUIDE_TABLE':
-                return self._set_guide_table(self.tasks[target], arg)
+            # [수정 2026-12-11] 작업 지시 48 D(R05-13·14, T-114): 안내 임무의
+            # 테이블 바꾸기(SET_GUIDE_TABLE, _set_guide_table, RETABLED 이벤트)
+            # 삭제. 배정 테이블에 사람이 있으면 Central Control 이 관리자
+            # 알람만 냄. 이 명령은 이제 unknown command
             if cmd == 'CANCEL_TASK':  # 임무 취소, 로봇은 복귀
                 t = self.tasks[target]
                 if t.state in ('DONE', 'CANCELED'):
@@ -3176,6 +3981,7 @@ class FleetCore:
                 self._event(t, 'CANCELED', arg)
                 if r and r.task is t:
                     r.task = None
+                    self._block_clear(r, 'canceled')  # [수정 2026-12-14] T-121
                     if not r.estop:
                         if r.route:
                             self._stop_route(r)
@@ -3194,40 +4000,6 @@ class FleetCore:
         except KeyError as e:
             return False, f'unknown target {e}'
         return False, f'unknown command {cmd}'
-
-    # [수정 2026-12-05] 작업 지시 28 10.3: 신규
-    def _set_guide_table(self, t: Task, arg: str) -> tuple[bool, str]:
-        """안내(GUIDE) 임무의 목적 테이블을 바꾼다(목적지 교체).
-
-        로봇이 입구에서 손님을 만나기 전(AT_START 전)에만 받는다. 지금
-        가는 입구 경로는 그대로 두고, 그 뒤 단계(테이블로 안내)의 목적지만
-        바꾼다. 바꾸면 RETABLED 이벤트를 낸다.
-
-        Args:
-            t: 임무.
-            arg: 새 테이블 번호(문자열).
-
-        Returns:
-            (처리 여부, 문구).
-        """
-        if t.type != 'GUIDE' or t.state in ('DONE', 'CANCELED'):
-            return False, 'only an open GUIDE task can change its table'
-        if t.pi >= 2:
-            return False, 'guest already met (AT_START): table not changed'
-        try:
-            tid = int(str(arg).strip())
-        except ValueError:
-            return False, f'bad table {arg!r}'
-        missing = self._missing_stations('GUIDE', tid, '')
-        if missing:
-            return False, f'table {tid} not on this map: {missing}'
-        old, t.table_id = t.table_id, tid
-        t.phases[2] = ('move', f'T{tid}:guide', 'GUIDE')
-        self.io.log('GUIDE_RETABLE', task_id=t.id, robot_id=t.robot_id,
-                    visit_id=t.visit_id, zone_id=f'T{tid}', result='OK',
-                    reason=f'from=T{old}')
-        self._event(t, 'RETABLED', f'T{old}->T{tid}')
-        return True, f'guide table T{old} -> T{tid}'
 
     # ------------------------------------------------------------------ cooking cell
     def _recipe(self, menu):
@@ -3259,23 +4031,23 @@ class FleetCore:
         # 하나(I/F v0.3 29번). 웍질 1 → 젓기(셀, 두 팔 타이밍은 Master 시간표)
         # → 웍질 2 → 담기 → 내놓기. 오른팔 A 는 젓기·담기·내놓기 때만 잡아
         # 웍질 동안 다른 주문(튀김)이 씀(정정 1 의 셀 STIR_FRY 묶음은 폐기)
-        if menu == 'FRIED_RICE' and self.cook_cell:
-            half = 150.0 / s  # 웍질 한 번(대역 시간, Master 궤적이면 안 씀)
-            return [('acq', {'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
-                    ('arm', 'B', 'STIR_FRY', half),
-                    ('acq', {'ARM_A'}),
-                    ('arm', 'CELL', 'STIR_ASSIST', 0.0),
-                    ('rel', {'ARM_A'}),
-                    ('arm', 'B', 'STIR_FRY', half),
-                    ('acq', {'ARM_A'}),
-                    ('arm', 'CELL', 'PLATE', 0.0),
-                    ('arm', 'CELL', 'PLACE_HANDOFF', 0.0),
+        # [수정 2026-12-10] 볶음밥(셀 공정) = 젯코봇 도구 동작 「볶음밥 22」
+        #   통째 하나(셀 작업 COOK_FRIED_RICE, 두 팔·자세 50개, 도구 미리보기
+        #   약 100초). Master 가 config/cell_motions.yaml 로 풀어 자세마다 그
+        #   팔에 보냄. 두 팔·웍을 처음부터 끝까지 잡음. 계획 시간 100초는
+        #   팔 작업 시간 제한(3배 = 300초)에만 씀
+        # [수정 2026-12-11] 작업 지시 47 C-10(T-109): cook_cell 조건 삭제(늘
+        # 셀 공정). 계획 시간은 cell_cook_sec(기본 100초, 모의 fast 15초)
+        if menu == 'FRIED_RICE':
+            return [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}),
+                    ('arm', 'CELL', 'COOK_FRIED_RICE', self.cell_cook_sec),
                     ('rel', {'ARM_A', 'ARM_B', 'WOK'}),
                     ('ready', 'WOK_PICKUP')]
-        if menu == 'FRIED_RICE':
-            return [('acq', {'ARM_A', 'ARM_B', 'WOK', 'SLOT:WOK_PICKUP'}), ('arm', 'A', 'ADD_INGREDIENTS', 3.0),
-                    ('rel', {'ARM_A'}), ('arm', 'B', 'STIR_FRY', 300.0 / s), ('arm', 'B', 'PLATE', 3.0),
-                    ('arm', 'B', 'PLACE_HANDOFF', 2.0), ('rel', {'ARM_B', 'WOK'}), ('ready', 'WOK_PICKUP')]
+        # [수정 2026-12-11] 작업 지시 48 E(T-115): 예전 5단계 볶음밥 공정
+        # (COOK_FRIED_RICE_STEPS = True 일 때) 삭제
+        # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 예전 한 팔 볶음밥 공정
+        # (오른팔 ADD_INGREDIENTS → 웍 팔 STIR_FRY·PLATE·PLACE_HANDOFF) 삭제.
+        # cook_cell 스위치가 꺼져 있을 때(가상 매장·벤치)만 쓰던 공정
         raise ValueError(f'unknown menu {menu}')
 
     # ---- [수정 2026-12-05] 작업 지시 35 C: 조리 팔 대기 자세 복귀 ----
@@ -3296,6 +4068,15 @@ class FleetCore:
         """
         if arm in self._recovering() or arm in self.recover_queue:
             return f'{arm} 복귀 중'
+        # [수정 2026-12-11] 작업 지시 47 C-6(T-109): 다른 팔이 작업 중이면
+        # 거절(두 팔 간섭 검사가 없음). ALL 의 순서 복귀는 앞 팔이 끝난 뒤
+        for other in RECOVER_ORDER:
+            if other == arm:
+                continue
+            rep = self._arm_report(other)
+            busy = any(j.busy and j.arm == other for j in self.cook_jobs)
+            if busy or (rep and rep['job'] and rep['job'] != 'IDLE'):
+                return f'{other} 작업 중: 다른 팔 작업이 끝난 뒤 다시'
         for j in self.cook_jobs:
             if j.busy and j.arm in (arm, COOK_ARM_IDS['CELL']):
                 return f'{arm} 작업 중({j.task.id} {j.label})'
@@ -3389,11 +4170,35 @@ class FleetCore:
                 self._recover_result(arm, RECOVER_TASK + arm, False,
                                      'NO_RESULT')
 
+    # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 신규
+    def _cook_order(self) -> list:
+        """이번 tick 에 공정을 진행할 조리 작업 순서.
+
+        다음 공정이 자원 잡기인 작업 중 오른팔(ARM_A)만 잡는 것(튀김)을
+        두 팔(ARM_A·ARM_B)을 잡는 것(볶음밥)보다 먼저 본다. 두 팔 공정이
+        COOK_TWO_ARM_MAX_WAIT 넘게 기다렸으면 그 공정을 맨 앞에. 같은
+        순위는 들어온 순서(안정 정렬).
+
+        Returns:
+            CookJob 목록(cook_jobs 의 복사본).
+        """
+        def rank(j: CookJob) -> int:
+            if j.busy or j.pc >= len(j.ops) or j.ops[j.pc][0] != 'acq':
+                return 2
+            arms = j.ops[j.pc][1] & {'ARM_A', 'ARM_B'}
+            if arms == {'ARM_A', 'ARM_B'}:
+                waited = (self.now - j.acq_wait
+                          if j.acq_wait is not None else 0.0)
+                return 0 if waited > COOK_TWO_ARM_MAX_WAIT else 3
+            return 1 if arms == {'ARM_A'} else 2
+        return sorted(self.cook_jobs, key=rank)
+
     def _cook_tick(self):
         """조리 작업마다 공정을 진행한다(한 번에 즉시 끝나는 공정 최대 8개)."""
         # [수정 2026-12-05] 작업 지시 35 C: 복귀 결과가 너무 늦으면 실패
         self._recover_tick()
-        for j in list(self.cook_jobs):
+        # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 오른팔만 잡는 공정 먼저
+        for j in self._cook_order():
             t = j.task
             # [수정 2026-12-01] 작업 지시 24 F1: 취소된 COOK 의 팔 작업이
             # 아직 돌면 취소를 보내고, 결과(또는 COOK_CANCEL_WAIT)까지 팔을
@@ -3458,12 +4263,16 @@ class FleetCore:
                 if op[0] == 'acq':                          # all-or-nothing: never wait while holding an arm
                     arms = {x for x in op[1] if not x.startswith('SLOT:')}
                     slots = [x[5:] for x in op[1] if x.startswith('SLOT:')]
+                    # [수정 2026-12-11] 작업 지시 47 C-9(T-109): 기다린 시각
+                    if j.acq_wait is None:
+                        j.acq_wait = self.now
                     if any(self.res_owner[a] not in (None, t.id) for a in arms) or \
                        any(self.slots[s] >= self.slot_cap for s in slots):
                         break
                     # [수정 2026-12-05] 작업 지시 35 C: 복귀 중인 팔은 잡지 않음
                     if any(RECOVER_RES[x] in arms for x in self._recovering()):
                         break
+                    j.acq_wait = None
                     for a in arms:
                         self.res_owner[a] = t.id
                     for s in slots:
@@ -3679,6 +4488,8 @@ class FleetCore:
             # available, unavailable_reason, arm 추가. 일시 중단 중에는 로봇이
             # 보고하는 EMERGENCY_STOP(정지 목록에 든 결과)을 오류로 보이지 않음
             'min_battery': self.min_battery,
+            # [수정 2026-12-11] 작업 지시 47 B(R10-05, T-108): 낮음 해제 기준
+            'battery_resume': self._resume_level(),
             'robots': [{'id': r.id, 'state': self.robot_state(r), 'node': r.node, 'heading': r.heading,
                         'device': device_state.mobile_state(self.robot_state(r), r.online,
                                                             error='' if r.paused else r.error),
@@ -3689,6 +4500,19 @@ class FleetCore:
                         'unavailable_reason': self._unavailable_reason(r),
                         'arm': self._serving_arm(r), 'off_node': self._off_node(r), 'yield_to': r.yield_to or r.yield_note,
                         'x': r.x, 'y': r.y, 'yaw': r.yaw, 'battery': round(r.battery, 1), 'charging': r.charging,
+                        # [수정 2026-12-11] 작업 지시 47 B(R10-05, T-108):
+                        # 원값(battery 는 판단값)과 배터리 낮음 상태
+                        'battery_raw': round(r.battery_raw, 1),
+                        'battery_low': r.batt_low,
+                        # [수정 2026-12-14] 작업 지시 52(T-120): 관제 판단
+                        # 충전, 판단값 고정 여부
+                        'charge_judged': r.charge_judged,
+                        # [수정 2026-12-14] 작업 지시 53(T-121): 길 막힘 알람
+                        # 경과 초(None = 아님)
+                        'path_blocked': (round(self.now - r.blk_alarm_since, 1)
+                                         if r.blk_alarm_since is not None
+                                         else None),
+                        'battery_frozen': r.batt_frozen is not None,
                         'task': r.task.id if r.task else '', 'task_type': r.task.type if r.task else '',
                         'carrying': bool(r.task and r.task.carrying), 'plan_version': r.plan_version,
                         'blocked_by': r.blocked_by if r.wait_since is not None else '', 'online': r.online,

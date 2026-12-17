@@ -67,7 +67,13 @@ def load_graph(map_id: str) -> Graph:
         layout.Graph.
     """
     if map_id not in _GRAPHS:
-        _GRAPHS[map_id] = Graph(map_id='' if map_id == 'proto' else map_id)
+        # [수정 2026-12-11] 10차 검토: 'gen:<씨앗>' 은 생성 그래프
+        if map_id.startswith('gen:'):
+            from frybot_control.rl import gen_graph
+            _GRAPHS[map_id] = gen_graph.make(int(map_id[4:]))
+        else:
+            _GRAPHS[map_id] = Graph(
+                map_id='' if map_id == 'proto' else map_id)
     return _GRAPHS[map_id]
 
 

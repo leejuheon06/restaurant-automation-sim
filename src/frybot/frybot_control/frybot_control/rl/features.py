@@ -12,6 +12,9 @@
       이쪽(그 이웃)으로 오는 로봇 유무
   다른 로봇(가까운 순 2대) x 7: 있음, 그래프 거리, 서로를 향해 오는지,
       남은 목표 거리, 목표에 도착해 머무는지, 연속 대기 시간, 남은 주행 시간
+  라이브락(2, 2026-12-11 10차 검토): 지금 전체 상태 키의 재방문 횟수
+      min(k-1, 5)/5, 자기 최근 4번 이동 중 되돌아가기(A->B->A) 비율
+  로컬 58, 전역 3 x 58 + 1 = 175, 정책 입력 233(전에는 56·169·225).
 """
 # [수정 2026-12-10] 신규: RL D안 지도 공통 관측·마스크
 import dataclasses
@@ -24,7 +27,10 @@ SELF_DIM = 6
 SLOT_DIM = 9
 OTHER_DIM = 7
 N_OTHERS = 2
-OBS_DIM = SELF_DIM + C.MAX_DEGREE * SLOT_DIM + N_OTHERS * OTHER_DIM
+# [수정 2026-12-11] 10차 검토: 라이브락 관측 2개 추가(56 -> 58)
+LIVE_DIM = 2
+OLD_OBS_DIM = SELF_DIM + C.MAX_DEGREE * SLOT_DIM + N_OTHERS * OTHER_DIM
+OBS_DIM = OLD_OBS_DIM + LIVE_DIM
 GLOBAL_DIM = len(C.ROBOT_IDS) * OBS_DIM + 1
 # [수정 2026-12-11] 6차 검토: 정책·가치 입력 = 로컬 + 전역(MaskablePPO 가
 # info 를 쓰지 않으므로 이어 붙임)
@@ -52,6 +58,9 @@ class RobotView:
     remain: float
     wait: float
     goal: str
+    # [수정 2026-12-11] 10차 검토: 라이브락 관측(기본 0)
+    revisit: float = 0.0  # 지금 전체 상태 키의 재방문 정규화 값(공통)
+    backtrack: float = 0.0  # 최근 4번 이동 중 되돌아가기 비율
 
     @property
     def pos(self) -> str:
@@ -187,7 +196,59 @@ def observe(graph, views: list[RobotView], me: RobotView,
         out[base + 4] = float(o.at_goal)
         out[base + 5] = min(o.wait / C.NORM_SEC, 1.0)
         out[base + 6] = min(o.remain / C.NORM_SEC, 1.0)
+    out[OLD_OBS_DIM] = me.revisit
+    out[OLD_OBS_DIM + 1] = me.backtrack
     return out
+
+
+# [수정 2026-12-11] 10차 검토: 전체 상태 키와 재방문·되돌아가기 기록
+def state_key(views: list[RobotView]) -> tuple:
+    """전체 상태 키: 로봇 번호 순 (pos, at_goal)."""
+    ordered = sorted(views, key=lambda v: v.index)
+    return tuple((v.pos, v.at_goal) for v in ordered)
+
+
+def revisit_value(k: int) -> float:
+    """키를 k 번 만난 상태의 관측값 min(k-1, 5)/5(처음이면 0)."""
+    return min(max(k - 1, 0), 5) / 5.0
+
+
+class LiveTracker:
+    """전체 상태 키 방문 수와 로봇별 되돌아가기 기록(학습·평가 공용).
+
+    키는 이동 행동(허가된 이동)을 할 때만 센다. 대기는 세지 않는다.
+    """
+
+    def __init__(self):
+        self.counts: dict[tuple, int] = {}
+        self.last_move: dict[str, tuple[str, str]] = {}
+        self.recent: dict[str, list[bool]] = {}
+        self.backtracks: dict[str, int] = {}
+        self.max_count = 0
+
+    def on_move(self, rid: str, src: str, dst: str,
+                views_after: list[RobotView]) -> int:
+        """이동 한 번을 기록하고 이동 뒤 키의 방문 횟수 k 를 돌려준다."""
+        prev = self.last_move.get(rid)
+        back = prev is not None and prev[0] == dst and prev[1] == src
+        self.last_move[rid] = (src, dst)
+        r = self.recent.setdefault(rid, [])
+        r.append(back)
+        del r[:-4]
+        self.backtracks[rid] = self.backtracks.get(rid, 0) + int(back)
+        key = state_key(views_after)
+        k = self.counts.get(key, 0) + 1
+        self.counts[key] = k
+        self.max_count = max(self.max_count, k)
+        return k
+
+    def annotate(self, views: list[RobotView]) -> list[RobotView]:
+        """views 에 revisit·backtrack 값을 채운다(같은 객체를 고침)."""
+        rv = revisit_value(self.counts.get(state_key(views), 0))
+        for v in views:
+            v.revisit = rv
+            v.backtrack = sum(self.recent.get(v.rid, ())) / 4.0
+        return views
 
 
 def full_obs(graph, views: list[RobotView], me: RobotView, t: float,

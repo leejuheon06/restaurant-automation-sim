@@ -6,6 +6,7 @@ v07, 로봇 3대, 겹치지 않는 출발·목적지를 씨앗 20261211 로 뽑�
 않으며 RL 성공률의 분모에 넣는다.
 """
 # [수정 2026-12-11] 신규: 일반화 사례 10개 고정(학습 전)
+# [수정 2026-12-11] 7차 검토: DEV 20개 추가
 from frybot_control.rl import common as C
 
 GEN_CASES = tuple(
@@ -29,4 +30,35 @@ def key(starts, goals) -> frozenset:
     return frozenset(zip(starts, goals, strict=True))
 
 
-HELD_OUT = frozenset(key(c.starts, c.goals) for c in GEN_CASES)
+# [수정 2026-12-11] 7차 검토 (3)-1: 모델 선택용 개발 세트 DEV 20개. 씨앗
+# 20261212, GEN·S1/S2 와 같은 조합 제외. 모델 선택은 DEV 로만 하고 GEN 은
+# 최종 보고에 한 번만 씀
+DEV_CASES = tuple(
+    C.Scenario(name, C.MAIN_MAP, starts, goals)
+    for name, starts, goals in (
+        ('D0', ('B4', 'B5', 'A5'), ('A4', 'B1', 'C3')),
+        ('D1', ('H2', 'A1', 'A2'), ('A5', 'C3', 'H2')),
+        ('D2', ('H1', 'B3', 'C3'), ('H2', 'D1_IN', 'A5')),
+        ('D3', ('B4', 'C2', 'A5'), ('A4', 'A3', 'D1_IN')),
+        ('D4', ('B1', 'A3', 'H3'), ('D1_IN', 'A5', 'H1')),
+        ('D5', ('A5', 'B3', 'A1'), ('A4', 'A1', 'A2')),
+        ('D6', ('B4', 'A4', 'A3'), ('D1_STOP', 'H3', 'B5')),
+        ('D7', ('B4', 'A2', 'B1'), ('A5', 'C3', 'A4')),
+        ('D8', ('B4', 'D1_STOP', 'B2'), ('H1', 'B2', 'A4')),
+        ('D9', ('B3', 'H1', 'C3'), ('B1', 'A5', 'B4')),
+        ('D10', ('C2', 'A3', 'B4'), ('H3', 'C2', 'D1_STOP')),
+        ('D11', ('B2', 'C2', 'B3'), ('C2', 'D1_IN', 'B2')),
+        ('D12', ('B3', 'A2', 'B4'), ('B5', 'B2', 'C2')),
+        ('D13', ('A5', 'B3', 'C2'), ('B3', 'H2', 'D1_IN')),
+        ('D14', ('B4', 'B3', 'A5'), ('B5', 'C2', 'A1')),
+        ('D15', ('B5', 'D1_STOP', 'B1'), ('B3', 'C3', 'D1_IN')),
+        ('D16', ('H2', 'B4', 'A1'), ('B5', 'B3', 'H3')),
+        ('D17', ('C3', 'B5', 'B4'), ('B2', 'C2', 'A4')),
+        ('D18', ('D1_STOP', 'A3', 'B4'), ('B4', 'D1_IN', 'B1')),
+        ('D19', ('B5', 'B2', 'H1'), ('H2', 'D1_IN', 'B4')),
+    ))
+
+# 학습 생성기가 뽑지 않는 조합(GEN + DEV). 세 쌍이 정확히 같은 조합만
+# 빼며, 두 쌍만 겹치는 비슷한 사례는 학습에 나올 수 있음
+HELD_OUT = frozenset(key(c.starts, c.goals)
+                     for c in GEN_CASES + DEV_CASES)

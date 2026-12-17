@@ -14,6 +14,7 @@
 # [수정 2026-12-11] 신규: RL D안 학습 스크립트(TensorBoard, 10분 체크포인트)
 import argparse
 import collections
+import dataclasses
 import json
 import pathlib
 import time
@@ -30,8 +31,8 @@ WINDOW = 50  # 단계 통과 판정 창(최근 에피소드 수)
 PASS_RATE = 0.9  # 단계 통과 성공률
 
 
-def make_env(rank: int, seed: int, stage: int, reward: dict):
-    """SubprocVecEnv 용 환경 생성 함수."""
+def make_env(rank: int, seed: int, stage, reward: dict):
+    """SubprocVecEnv 용 환경 생성 함수(stage: 단계 번호 또는 Stage)."""
     def _init():
         env = E.NoAlgoEnv(stage=stage, reward=E.RewardConfig(**reward))
         env.reset(seed=seed * 1000 + rank)
@@ -54,8 +55,15 @@ class Curriculum(callbacks.BaseCallback):
 
     def __init__(self, stage, final_stage, out: pathlib.Path,
                  ckpt_sec: float, deadline: float,
-                 stop_on_final_pass: bool, min_stage_steps: int = 0):
+                 stop_on_final_pass: bool, min_stage_steps: int = 0,
+                 ckpt_steps: int = 0, total_steps: int = 0,
+                 stages=None):
         super().__init__()
+        # [수정 2026-12-11] 10차 검토: step 기준 체크포인트·종료, 단계 표
+        self.ckpt_steps, self.total_steps = ckpt_steps, total_steps
+        self.stages = stages or E.STAGES
+        self.start_steps = None
+        self.next_ckpt = None
         # 1대는 무작위로 다녀도 300초 안에 대부분 도착해 완료율만으로는
         # 바로 통과함. 단계마다 최소 학습량을 둠
         self.min_stage_steps = min_stage_steps
@@ -90,7 +98,8 @@ class Curriculum(callbacks.BaseCallback):
             self.win.append(ok)
             self.kinds.setdefault(info['kind'], collections.deque(
                 maxlen=WINDOW)).append(ok)
-            for o in ('success', 'deadlock', 'timeout'):
+            # [수정 2026-12-11] 10차 검토: 라이브락 조기 종료 비율 추가
+            for o in ('success', 'deadlock', 'timeout', 'livelock'):
                 self.logger.record_mean(f'outcome/{o}',
                                         float(info['outcome'] == o))
             # [수정 2026-12-11] 추가 지시: 평균 소요(초)와 로봇 수별 성공
@@ -122,14 +131,26 @@ class Curriculum(callbacks.BaseCallback):
                         return False
                 else:
                     self.stage += 1
-                    self.training_env.env_method('set_stage', self.stage)
+                    self.training_env.env_method(
+                        'set_stage', self.stages[self.stage])
                     self.stage_start = self.num_timesteps
                     self.win.clear()
                     self.kinds.clear()
-        if time.time() - self.last_ckpt >= self.ckpt_sec:
+        if self.start_steps is None:
+            self.start_steps = self.num_timesteps
+            self.next_ckpt = self.start_steps + self.ckpt_steps
+        done_steps = self.num_timesteps - self.start_steps
+        if self.ckpt_steps:
+            if self.num_timesteps >= self.next_ckpt:
+                self.next_ckpt += self.ckpt_steps
+                self._save(f'ckpt_{done_steps}')
+                self._save('latest')
+        elif time.time() - self.last_ckpt >= self.ckpt_sec:
             self.last_ckpt = time.time()
             self._save(f'ckpt_{self.num_timesteps}')
             self._save('latest')
+        if self.total_steps and done_steps >= self.total_steps:
+            return False
         return time.time() < self.deadline
 
 
@@ -154,6 +175,17 @@ def main():
     ap.add_argument('--min-stage-steps', type=int, default=0)
     ap.add_argument('--reward', default='{}',
                     help='RewardConfig 덮어쓰기(JSON)')
+    # [수정 2026-12-11] 7차 검토: 3대 단계 시나리오 구성 덮어쓰기
+    ap.add_argument('--stage-cfg', default='{}',
+                    help='시작 단계 Stage 덮어쓰기(JSON, 예 {"p_face": 0.5})')
+    # [수정 2026-12-11] 10차 검토: 여러 지도 단계(v2), step 기준 예산
+    # [수정 2026-12-12] 12차 검토: v3 = MAIN 가중(env.STAGES_V3)
+    ap.add_argument('--stage-set', default='v1', choices=('v1', 'v2', 'v3'),
+                    help='v2 = env.STAGES_V2(지도 섞기), v3 = STAGES_V3')
+    ap.add_argument('--total-steps', type=int, default=0,
+                    help='이번 실행에서 학습할 step 수(0 = --minutes 만)')
+    ap.add_argument('--ckpt-steps', type=int, default=0,
+                    help='이 step 마다 체크포인트(0 = --ckpt-min)')
     ap.add_argument('--threads', type=int, default=2,
                     help='torch 스레드 수(여러 학습을 함께 돌릴 때 과점유 방지)')
     a = ap.parse_args()
@@ -165,13 +197,28 @@ def main():
     run = f'seed{a.seed}_{a.tag}'
     out = root / 'ckpt' / run
     out.mkdir(parents=True, exist_ok=True)
+    stages = {'v2': E.STAGES_V2, 'v3': E.STAGES_V3}.get(a.stage_set,
+                                                        E.STAGES)
     with open(out / 'args.json', 'w') as f:
-        json.dump(vars(a), f, ensure_ascii=False, indent=1)
-    venv = SubprocVecEnv([make_env(i, a.seed, a.stage, reward)
+        json.dump(dict(vars(a), reward_full=dataclasses.asdict(
+            E.RewardConfig(**json.loads(a.reward))),
+            stage_full=dataclasses.asdict(dataclasses.replace(
+                stages[a.stage], **json.loads(a.stage_cfg)))),
+            f, ensure_ascii=False, indent=1)
+    stage = dataclasses.replace(stages[a.stage],
+                                **json.loads(a.stage_cfg))
+    venv = SubprocVecEnv([make_env(i, a.seed, stage, reward)
                           for i in range(a.n_envs)])
     if a.init:
-        model = MaskablePPO.load(a.init, env=venv, device='cpu',
-                                 tensorboard_log=str(root / 'tb'))
+        # [수정 2026-12-11] 이어 학습: 학습률을 인자 값으로 바꿈(저장된
+        # 값 대신)
+        model = MaskablePPO.load(
+            a.init, env=venv, device='cpu',
+            tensorboard_log=str(root / 'tb'),
+            custom_objects={'learning_rate': a.lr,
+                            'lr_schedule': lambda _: a.lr})
+        # [수정 2026-12-11] 10차 검토: 같은 초기 가중치에서 PPO 시드만 다르게
+        model.set_random_seed(a.seed)
     else:
         model = MaskablePPO(
             'MlpPolicy', venv, gamma=a.gamma, learning_rate=a.lr,
@@ -181,7 +228,7 @@ def main():
             tensorboard_log=str(root / 'tb'), verbose=0)
     cb = Curriculum(a.stage, a.final_stage, out, a.ckpt_min * 60.0,
                     time.time() + a.minutes * 60.0, a.stop_on_final_pass,
-                    a.min_stage_steps)
+                    a.min_stage_steps, a.ckpt_steps, a.total_steps, stages)
     model.learn(total_timesteps=10**9, callback=cb, tb_log_name=run,
                 reset_num_timesteps=not a.init)
     cb._save('final')

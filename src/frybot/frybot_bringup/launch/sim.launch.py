@@ -1,7 +1,9 @@
 """FryBot full system in the lightweight simulation.
 
   ros2 launch frybot_bringup sim.launch.py                       # RViz + all nodes
-  ros2 launch frybot_bringup sim.launch.py planner:=cooperative_astar scheduler:=fifo_nearest rviz:=false
+  ros2 launch frybot_bringup sim.launch.py planner:=sipp \
+      scheduler:=fifo_nearest rviz:=false
+  ([수정 2026-12-11] 작업 지시 48 F: 예시 planner cooperative_astar 삭제)
 
 UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 (guest simulator)
 
@@ -17,10 +19,19 @@ UIs:  http://localhost:8080 (reception / table / admin)   http://localhost:8090 
 
 [수정 2026-12-05] 작업 지시 33: 실물 자리 점유 카메라 값으로 시험
   sim_occupancy:=false occupancy_camera:=true
-  대역 ai_server 의 TABLE_OCCUPANCY 를 끄고 관제 PC 의 자리 점유 카메라
-  판정(frybot_ai occupancy_cam, occupancy_device 기본 C920 by-id)을 보냄.
-  시뮬 손님은 카메라에 보이지 않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
-  occupancy_show:=true occupancy_show_geometry:=WxH+X+Y 면 판정 화면 창
+  [수정 2026-12-10] 작업 지시 43: 대역 ai_server 의 TABLE_OCCUPANCY 를 끄고
+  tools/occupancy_lab 판정을 송신기(frybot_ai occupancy_lab_sender,
+  occupancy_lab_url 기본 http://127.0.0.1:5174)로 보냄. occupancy_lab 은
+  따로 띄움(tools/occupancy_lab/run_lab.sh 2). 시뮬 손님은 카메라에 보이지
+  않음(착석 뒤 '사람 없음'으로 이용 종료될 수 있음)
+  [수정 2026-12-15] 작업 지시 55: occupancy_source:=oneview 면 송신기가
+  occupancy_lab 대신 OneView 융합 판정(C920 + 천장 카메라,
+  occupancy_oneview_url 기본 http://127.0.0.1:5185)을 읽음. 기본 lab
+
+[수정 2026-12-15] 작업 지시 59: voice(기본 true, 이전 false, 사용자 결정
+  2026-12-15)면 관제의 단계별 안내 /voice_event 와 이 PC 의 voice_player 를
+  함께 켬. voice:=false 면 둘 다 끔. 토픽으로 확인하려면
+  ROS_DOMAIN_ID=74 ros2 topic echo /voice_event
 """
 # [수정 2026-12-05] 작업 지시 29 11.5 B-7a: RViz 임시 폴더를 런치 종료 때 삭제
 import atexit
@@ -31,7 +42,8 @@ import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+# [수정 2026-12-10] 작업 지시 43: 자리 점유 안내 로그(LogInfo)
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration as LC
 from launch_ros.actions import Node
@@ -362,8 +374,11 @@ def measured_nodes(map_id, robots, g, st):
                           'scenario': g('scenario_name'), 'robot_ids': robots,
                           'store_ops': ops,
                           'vacant_sec': float(g('vacant_sec')),
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
+        *voice_nodes(g),
         # Task Manager: 스케줄러·플래너·속도와 출발 노드 자동 이동 등
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -373,6 +388,9 @@ def measured_nodes(map_id, robots, g, st):
                           'auto_home': g('auto_home') == 'true',
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
                           'plan_overhead': float(g('plan_overhead')),
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을
                           # 로봇(쉼표, 비면 모든 로봇)
                           'serving_robots': g('serving_robots'),
@@ -449,7 +467,9 @@ def store_nodes(store: dict, g) -> list:
     nodes += [Node(package='frybot_sim', executable=name, output='screen')
               for name in ('world', 'customer_ui')]
     nodes += cooking_nodes(tuple(COOK_ARMS),
-                           undercooked_prob=float(g('undercooked_prob')))
+                           undercooked_prob=float(g('undercooked_prob')),
+                           # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+                           play_time_scale=_cook_play_scale(g))
     arm_full = jetcobot_urdf(1.0)
     for arm_id in COOK_ARMS:
         arm = store['cook_arms'].get(arm_id)
@@ -505,9 +525,29 @@ def ai_server_node(g) -> Node:
                 arguments=args)
 
 
+# [수정 2026-12-15] 작업 지시 59: 신규
+def voice_nodes(g) -> list:
+    """이 PC 의 음성 재생 노드(voice:=true 일 때).
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        런치 노드 목록(끄면 빈 목록).
+    """
+    if g('voice') != 'true':
+        return []
+    return [Node(package='frybot_voice', executable='voice_player',
+                 output='screen')]
+
+
 # [수정 2026-12-05] 작업 지시 33: 신규
+# [수정 2026-12-10] 작업 지시 43: occupancy_cam 대신 occupancy_lab 송신기
 def occupancy_camera_nodes(g) -> list:
-    """실물 자리 점유 카메라 판정·송신 노드(occupancy_camera:=true 일 때).
+    """자리 점유 송신 노드(occupancy_camera:=true 일 때).
+
+    tools/occupancy_lab(포트 5174)의 판정을 TABLE_OCCUPANCY 로 보낸다.
+    occupancy_lab 자체는 띄우지 않는다(자체 venv·브라우저 설정).
 
     Args:
         g: 런치 인자 이름을 받아 값을 돌려주는 함수.
@@ -517,14 +557,22 @@ def occupancy_camera_nodes(g) -> list:
     """
     if g('occupancy_camera') != 'true':
         return []
-    return [Node(package='frybot_ai', executable='occupancy_cam',
+    # [수정 2026-12-15] 작업 지시 55: 송신기 입력 선택(occupancy_source)
+    if g('occupancy_source') == 'oneview':
+        msg = ('자리 점유(C920 + 천장 카메라): tools/occupancy_lab/oneview/'
+               'scripts/table_pose_server.py 를 따로 띄우세요('
+               f"{g('occupancy_oneview_url')})")
+    else:
+        msg = ('자리 점유: tools/occupancy_lab/run_lab.sh 2 를 따로 '
+               f"띄우세요(포트 5174, {g('occupancy_lab_url')})")
+    return [LogInfo(msg=msg),
+            Node(package='frybot_ai', executable='occupancy_lab_sender',
                  output='screen',
-                 arguments=['run', '--device', g('occupancy_device'),
+                 arguments=['--source', g('occupancy_source'),
+                            '--lab-url', g('occupancy_lab_url'),
+                            '--oneview-url', g('occupancy_oneview_url'),
                             '--central-url',
-                            'http://127.0.0.1:8100/ai/result',
-                            *(['--show', '--show-geometry',
-                               g('occupancy_show_geometry')]
-                              if g('occupancy_show') == 'true' else [])])]
+                            'http://127.0.0.1:8100/ai/result'])]
 
 
 def setup(context):
@@ -576,8 +624,11 @@ def setup(context):
              parameters=[{'run_id': g('run_id'), 'scenario': g('scenario_name'),
                           'vacant_sec': float(g('vacant_sec')),
                           'robot_ids': ROBOTS,
+                          # [수정 2026-12-15] 작업 지시 59: 단계별 안내
+                          'voice': g('voice') == 'true',
                           # [수정 2026-12-05] 작업 지시 28 10.3
                           **occupancy_params(g)}]),
+        *voice_nodes(g),
         # Task Manager: cook_time_scale = 조리 시간 축소 배율
         Node(package='frybot_control', executable='task_manager', output='screen',
              parameters=[{'scheduler': g('scheduler'), 'planner': g('planner'), 'speed': speed, 'guide_speed': guide,
@@ -587,6 +638,9 @@ def setup(context):
                           # 되어 가상 매장은 예전 값(끔)을 명시
                           'auto_home': False,
                           # [수정 2026-11-18] W6: 계획 구간 지연(초)
+                          # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
+                          'guide_start_hold': float(g('guide_start_hold')),
+                          'guide_arrive_hold': float(g('guide_arrive_hold')),
                           'plan_overhead': float(g('plan_overhead'))}]),
         # [수정 2026-11-18] P1: web_service 기본이 실기기 값(관리자 명령은
         # 관제 PC 만)이 되어 시뮬은 예전 값을 명시
@@ -615,7 +669,9 @@ def setup(context):
     # [수정 2026-11-17] 조리 팔은 frybot_sim 대신 frybot_arm 패키지
     # (Master Controller + Arm Controller A/B)
     nodes += cooking_nodes(tuple(COOK_ARMS),
-                           undercooked_prob=float(g('undercooked_prob')))
+                           undercooked_prob=float(g('undercooked_prob')),
+                           # [수정 2026-12-11] 작업 지시 47 C-10(T-109)
+                           play_time_scale=_cook_play_scale(g))
     # 조리 팔 모델 표시: 도면의 팔 위치(cm -> m)에 map 기준 고정 TF(180도 회전)
     for arm_id, info in COOK_ARMS.items():
         x, y = m(*info['pos_cm'])
@@ -632,6 +688,29 @@ def setup(context):
     return nodes
 
 
+# [수정 2026-12-11] 작업 지시 47 C-10(T-109): sim_cook_time:=fast 일 때 대역
+# 조리 팔의 키프레임 재생 배율(볶음밥 도구 동작 계획 약 87초 → 약 15초)
+SIM_COOK_FAST_SCALE = 6.0
+
+
+def _cook_play_scale(g) -> float:
+    """sim_cook_time 인자 → 대역 팔 재생 배율.
+
+    Args:
+        g: 런치 인자 이름을 받아 값을 돌려주는 함수.
+
+    Returns:
+        real 이면 1.0, fast 면 SIM_COOK_FAST_SCALE.
+
+    Raises:
+        ValueError: real·fast 가 아닌 값.
+    """
+    mode = g('sim_cook_time')
+    if mode not in ('real', 'fast'):
+        raise ValueError(f'sim_cook_time:={mode!r} (real 또는 fast)')
+    return 1.0 if mode == 'real' else SIM_COOK_FAST_SCALE
+
+
 def generate_launch_description():
     """런치 인자를 선언하고 setup 을 OpaqueFunction 으로 붙인다.
 
@@ -646,6 +725,9 @@ def generate_launch_description():
     args = [('scheduler', 'min_cost_eta_rh'), ('planner', 'ccbs'), ('rviz', 'true'), ('drive', 'kinematic'),
             ('speed', '0.08'), ('guide_speed', '0.05'),
             ('cook_time_scale', '20.0'),
+            # [수정 2026-12-11] 작업 지시 47 C-10(T-109): 볶음밥 셀 작업의 대역
+            # 팔 재생 시간 real(계획 시간, 약 90초) / fast(약 15초)
+            ('sim_cook_time', 'real'),
             # [수정 2026-12-05] 작업 지시 28 10.6: qr_vacant_sec -> vacant_sec
             ('vacant_sec', '8.0'),
             ('undercooked_prob', '0.25'), ('run_id', ''), ('standby', 'true'), ('sim_time', 'false'), ('scenario_name', 'interactive'),
@@ -655,9 +737,15 @@ def generate_launch_description():
             # 다른 터미널의 ros2 명령은 export ROS_DOMAIN_ID=74 뒤에 실행
             ('robots', '3'), ('net', 'sim'), ('sim_domain', '74'), ('map_id', ''),
             ('auto_home', 'true'),
+            # [수정 2026-12-15] 작업 지시 59: 단계별 음성 안내. 기본값
+            # false -> true(사용자 결정 2026-12-15). 끄기: voice:=false
+            ('voice', 'true'),
             # [수정 2026-11-18] W6: 계획의 구간 지연(초). 경량 시뮬의 로봇은
             # 지연 없이 움직이므로 0.0
             ('plan_overhead', '0.0'),
+            # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
+            # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
+            ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
             # [수정 2026-11-20] '' = 서빙 팔 대역, real = 팔 작업을
             # /<로봇>/serving_arm/arm_job 으로 넘김(가짜 서버로 시험)
             ('serving_arm', ''),
@@ -674,11 +762,15 @@ def generate_launch_description():
             ('occupancy_valid_sec', '5.0'), ('occupancy_extra', ''),
             # [수정 2026-12-05] 작업 지시 33: 대역 ai_server 의 자리 점유
             # 송신(기본 true = 예전과 같음), 실물 자리 점유 카메라 판정·송신
-            # (frybot_ai occupancy_cam, 기본 끔)과 장치
-            # occupancy_show: 판정 화면 창(녹화용, 크기·위치 WxH+X+Y)
+            # (기본 끔)
+            # [수정 2026-12-10] 작업 지시 43: 송신기는 occupancy_lab_sender,
+            # occupancy_lab 주소 인자. 장치·판정 화면 인자(occupancy_device·
+            # occupancy_show·occupancy_show_geometry)는 occupancy_cam 과
+            # 함께 지움
             ('sim_occupancy', 'true'), ('occupancy_camera', 'false'),
-            ('occupancy_show', 'false'),
-            ('occupancy_show_geometry', '960x540+0+0'),
-            ('occupancy_device', '/dev/v4l/by-id/'
-             'usb-046d_HD_Pro_Webcam_C920-video-index0')]
+            ('occupancy_lab_url', 'http://127.0.0.1:5174'),
+            # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
+            # OneView 융합 판정 주소
+            ('occupancy_source', 'lab'),
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] + [OpaqueFunction(function=setup)])

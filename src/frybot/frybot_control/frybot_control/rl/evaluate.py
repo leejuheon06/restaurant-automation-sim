@@ -12,6 +12,9 @@
            하는 쪽 궤적 분류
   single   v07 1대 무작위 고정 20건
   jitter   S1·S2 를 jitter 0.2 로 5회씩
+  dev      모델 선택용 DEV 20개(cases.DEV_CASES). 소요비 = RL / ccbs 이상적
+           공동 계획(배율 0.9), 공동 계획 실패 사례는 SIPP 대체 값으로 나눔
+           (GEN 은 최종 보고에 한 번만 쓰고 선택에는 쓰지 않음)
 
 ccbs 비교값(targets·gen): 이상적 공동 계획(실행기, 계획 배율 0.9 = 실기기
 설정, 주 비교값), 같은 계획 배율 1.0, 공동 계획 실패 시 SIPP 대체 변형,
@@ -28,6 +31,7 @@ import numpy as np
 from frybot_control.rl import cases
 from frybot_control.rl import common as C
 from frybot_control.rl import executor as X
+from frybot_control.rl import features as F
 from frybot_control.rl import mock_ref
 
 
@@ -35,9 +39,16 @@ def load_act(path: str):
     """모델을 불러 (관측, 마스크) -> 결정적 행동 함수를 돌려준다."""
     from sb3_contrib import MaskablePPO
     model = MaskablePPO.load(path, device='cpu')
+    # [수정 2026-12-11] 10차 검토 뒤 관측이 233 이 되어, 옛 225 모델은
+    # 새 라이브락 열을 뺀 관측을 받게 함(이식본과 같은 행동)
+    cols = None
+    if model.observation_space.shape[0] != F.FULL_DIM:
+        from frybot_control.rl import expand_input
+        cols = expand_input.column_map()
 
     def act(obs, mask):
-        a, _ = model.predict(obs, action_masks=mask, deterministic=True)
+        x = obs if cols is None else obs[cols]
+        a, _ = model.predict(x, action_masks=mask, deterministic=True)
         return int(a)
     return act
 
@@ -169,6 +180,49 @@ def classify_face(res: dict) -> str:
     return 'none'
 
 
+# [수정 2026-12-11] 7차 검토: DEV 묶음과 그 ccbs 기준값(한 번 계산해 저장)
+DEV_CCBS = 'runs/rl_noalgo/ccbs_dev.json'
+
+
+def dev_ccbs() -> dict:
+    """DEV 사례별 ccbs 기준 소요(초). 파일이 있으면 읽고, 없으면 계산."""
+    p = pathlib.Path(DEV_CCBS)
+    if p.exists():
+        return json.loads(p.read_text())
+    out = {}
+    for sc in cases.DEV_CASES:
+        ideal = run_ccbs(sc)
+        fb = run_ccbs(sc, fallback=True) if ideal['joint_failed'] else None
+        out[sc.name] = dict(ideal=ideal, fallback=fb,
+                            ref=(ideal['makespan'] if ideal['success']
+                                 else fb['makespan'] if fb and fb['success']
+                                 else None))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    return out
+
+
+def run_dev(act) -> dict:
+    """DEV 20개: 성공 수와 소요비(RL / ccbs) 중앙값."""
+    base = dev_ccbs()
+    rows, ratios = [], []
+    for sc in cases.DEV_CASES:
+        r = run_policy(act, sc)
+        ref = base[sc.name]['ref']
+        ratio = (r['makespan'] / ref) if r['success'] and ref else None
+        if ratio is not None:
+            ratios.append(ratio)
+        rows.append(dict(name=sc.name, success=r['success'],
+                         reason=r['reason'], makespan=r['makespan'],
+                         ccbs=ref, ratio=None if ratio is None
+                         else round(ratio, 3),
+                         lock_violations=r['lock_violations']))
+    return dict(n=len(rows), success=sum(r['success'] for r in rows),
+                ratio_med=(round(float(np.median(ratios)), 3)
+                           if ratios else None),
+                rows=rows)
+
+
 def main():
     """명령행 진입점."""
     ap = argparse.ArgumentParser()
@@ -229,6 +283,8 @@ def main():
         res[suite] = dict(n=len(rows),
                           success=sum(r['success'] for r in rows),
                           rows=rows)
+    if 'dev' in a.suites:
+        res['dev'] = run_dev(act)
     if 'jitter' in a.suites:
         out = {}
         for sc in C.SCENARIOS.values():

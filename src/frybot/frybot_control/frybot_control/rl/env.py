@@ -12,9 +12,9 @@ FleetCore 를 감싸지 않은 경량 그래프 환경이다. 로봇이 노드�
 
 보상(팀 공유 에피소드 합, 모든 항에 상한):
   행동한 로봇에게 그 행동이 쓰는 시간만큼 시간 감점(목적지에서 대기는 0),
-  그 로봇의 퍼텐셜 변화, 그 이동으로 목적지에 처음 닿으면 도착 보상을
-  결정한 step 에 준다. 시간 경과·다른 로봇 도착 보상을 마지막으로 결정한
-  로봇에게 몰아 주던 방식(6차 검토 (2)-2)은 없앴다. 모두 도착·교착·시간
+  그 로봇의 퍼텐셜 변화를 결정한 step 에 준다. 도착 보상은 목적지에 실제로
+  처음 닿은 뒤 그 로봇의 다음 step(또는 끝나는 step)에 준다(2026-12-11).
+  시간 경과·다른 로봇 도착 보상을 마지막으로 결정한 로봇에게 몰아 주던 방식(6차 검토 (2)-2)은 없앴다. 모두 도착·교착·시간
   초과는 에피소드를 끝내는 step 에 준다.
 
 시나리오(Stage): 로봇 수, 목표 시나리오(S1/S2) 비율, 마주 보는 시작
@@ -46,10 +46,21 @@ class RewardConfig:
         time_per_sec: 목적지 밖 로봇의 행동 1초당 감점.
         potential: 퍼텐셜 성형 계수(목표까지 시간(60초 정규화) 감소분).
         arrive: 로봇이 목적지에 처음 닿는 이동.
-        all_done: 모두 목적지에 섰을 때.
+        all_done: 모두 목적지에 섰을 때(기본 항). 실제 보너스는
+            all_done + all_done_fast * max(0, 1 - T / fast_horizon),
+            T 는 에피소드 소요(초).
         deadlock: 60초 동안 아무도 못 움직여 종료할 때(감점).
         timeout: 제한 시간 초과(감점).
         cap: 한 항의 한 step 상한(절댓값).
+        all_done_fast: 완료 보너스 속도 항 계수(7차 검토: 5).
+        fast_horizon: 속도 항이 0 이 되는 소요(초, 7차 검토: 120).
+        leave_goal: 목적지에 서 있던 로봇이 떠나는 이동의 감점
+            (7차 검토: 0.1). 규칙이 아니라 보상이라 비켜서기는 가능.
+        revisit: 전체 상태 재방문 감점 계수(10차 검토: 0.05). 이동 행동
+            뒤 키를 k 번째로 만나면(k >= revisit_start) 이동한 로봇에
+            -revisit * min(k - 2, revisit_cap).
+        livelock_k: 같은 키를 이 횟수째 만나면 outcome='livelock' 으로
+            끝내고 -livelock(학습 전용, 10차 검토: 10, 5).
     """
 
     time_per_sec: float = 0.01
@@ -59,6 +70,26 @@ class RewardConfig:
     deadlock: float = 5.0
     timeout: float = 5.0
     cap: float = 10.0
+    # [수정 2026-12-11] 7차 검토 보상 미세조정(둘만). 기본 0 = D2 와 같음
+    all_done_fast: float = 0.0  # 완료 보너스 속도 항 계수
+    fast_horizon: float = 120.0  # 속도 항이 0 이 되는 소요(초)
+    leave_goal: float = 0.0  # 목적지에 닿은 로봇이 목적지를 떠나는 이동 감점
+    # [수정 2026-12-11] 10차 검토 라이브락 감점. 기본 0 = 끔
+    revisit: float = 0.0  # 계수 b: k >= revisit_start 이면 -b*min(k-2, cap)
+    revisit_start: int = 3
+    revisit_cap: int = 5
+    livelock_k: int = 0  # 같은 키 k 번째에 학습 조기 종료(0 = 끔)
+    livelock: float = 5.0  # 조기 종료 감점
+    # [수정 2026-12-12] 12차 검토 (4): 교착·livelock 종료 감점에 남은 시간
+    # 항을 더함: -(deadlock 또는 livelock + term_time * 미도착 * (300 - t)).
+    # 이 종료 감점은 cap 으로 자르지 않음(최대 5 + 0.01*3*300 = 14)
+    term_time: float = 0.0
+    # [수정 2026-12-12] 12차 검토 (4): 목적지 밖 한 노드에 wait_after 초
+    # 넘게 서 있으면 그 뒤 wait_every 초마다 현재 키를 한 번 센 것으로 침
+    # (재방문 감점·livelock 종료 대상. 관측의 재방문 값에는 넣지 않음).
+    # 0 = 끔
+    wait_after: float = 0.0
+    wait_every: float = 5.0
 
 
 @dataclasses.dataclass
@@ -68,14 +99,28 @@ class Stage:
     Attributes:
         n_robots: 로봇 수.
         p_target: 목표 시나리오(S1/S2, v07) 비율. 3대 단계만.
-        p_face: 마주 보는 시작(두 로봇이 서로의 자리로) 비율.
+        p_face: 마주 보는 시작(두 로봇이 서로의 자리로) 비율. p_lane 포함.
         p_alt_map: 무작위·마주 보기 시나리오 중 v04 비율.
+        p_lane: 마주 보기 중 한 줄 통로 양끝에서 시작하는 비율(목표
+            시나리오가 아닌 에피소드 기준).
     """
 
     n_robots: int
     p_target: float = 0.0
     p_face: float = 0.0
     p_alt_map: float = 0.2
+    # [수정 2026-12-11] 7차 검토: 한 줄 통로 양끝 마주 보기
+    p_lane: float = 0.0
+    # [수정 2026-12-11] 10차 검토 지도 섞기: 목표 시나리오가 아닌
+    # 에피소드에서 (v07, 다른 실제 지도, 생성 그래프) 비율. None 이면
+    # 예전 방식(p_alt_map 으로 v04 섞기)
+    mix: tuple[float, float, float] | None = None
+    # [수정 2026-12-12] 12차 검토 (4) MAIN 가중: mix 의 MAIN 몫 중 작업
+    # 지점 사례 비율, 다른 실제 지도 목록(None 이면 env 기본), MAIN 3대
+    # 사례에서 MAIN 검증·시험 세트와 S1·S2 조합을 뺄지
+    p_work: float = 0.0
+    other: tuple[str, ...] | None = None
+    exclude_main: bool = False
 
 
 STAGES = {
@@ -83,6 +128,50 @@ STAGES = {
     2: Stage(2, p_face=0.5),
     3: Stage(3, p_target=0.3, p_face=0.35),
 }
+
+# [수정 2026-12-11] 10차 검토 여러 지도 학습 단계. 3대: 목표 20%, v07
+# 무작위·마주 보기 30%, 다른 실제 지도 20%, 생성 그래프 30%(목표가 아닌
+# 에피소드 기준 0.375/0.25/0.375). 1·2대: v07 60%, 생성 40%
+STAGES_V2 = {
+    1: Stage(1, p_alt_map=0.0, mix=(0.6, 0.0, 0.4)),
+    2: Stage(2, p_face=0.5, p_alt_map=0.0, mix=(0.6, 0.0, 0.4)),
+    3: Stage(3, p_target=0.2, p_face=0.5, p_lane=0.2, p_alt_map=0.0,
+             mix=(0.375, 0.25, 0.375)),
+}
+# [수정 2026-12-12] 12차 검토 (4): MAIN(v07) 70%. 3대: S1·S2 15%, 작업 지점
+# 25%, 무작위·마주 보기 30%, 옛 실제 지도 15%(v05 포함), 생성 그래프 15%.
+# 1·2대: MAIN 70%, 생성 30%
+OTHER_MAPS_V3 = ('test_map_v04', 'test_map_v03', 'test_map_v002',
+                 'test_map_v001', 'test_map_v05')
+STAGES_V3 = {
+    1: Stage(1, p_alt_map=0.0, mix=(0.7, 0.0, 0.3), exclude_main=True),
+    2: Stage(2, p_face=0.5, p_alt_map=0.0, mix=(0.7, 0.0, 0.3),
+             exclude_main=True),
+    3: Stage(3, p_target=0.15, p_face=0.5, p_lane=0.2, p_alt_map=0.0,
+             mix=(0.55, 0.15, 0.15), p_work=0.25 / 0.55,
+             other=OTHER_MAPS_V3, exclude_main=True),
+}
+# 작업 지점(12차 검토 (2)와 같은 정의, cases_main 과 같음)
+WORK_FLOWS = ((('H1', 'H2', 'H3'), ('D1_STOP',)),
+              (('D1_STOP',), ('A2', 'B2', 'A4', 'B4', 'B5')),
+              (('A2', 'B2', 'A4', 'B4', 'B5'), ('H1', 'H2', 'H3')))
+_MAIN_EXCLUDE = None
+
+
+def main_exclude() -> frozenset:
+    """2단계 학습에서 뽑지 않을 MAIN 3대 조합(세 세트 + S1·S2)."""
+    global _MAIN_EXCLUDE
+    if _MAIN_EXCLUDE is None:
+        from frybot_control.rl import cases_main
+        ks = set(cases_main.all_keys())
+        ks |= {cases.key(s.starts, s.goals) for s in C.SCENARIOS.values()}
+        _MAIN_EXCLUDE = frozenset(ks)
+    return _MAIN_EXCLUDE
+
+
+# 학습에 쓰는 다른 실제 지도(v06 은 v06b 오염 방지로 뺌, 10차 검토)
+OTHER_MAPS = ('test_map_v04', 'test_map_v03', 'test_map_v002',
+              'test_map_v001')
 
 
 @dataclasses.dataclass
@@ -93,6 +182,9 @@ class _Bot:
     goal: str
     nxt: str | None = None
     t_free: float = 0.0  # 다음 결정 시각(도착 또는 대기 끝)
+    # [수정 2026-12-11] 7차 검토 (3)-2: 실제 도착 때 쌓아 두고 그 로봇의
+    # 다음 step(또는 끝나는 step)에 주는 도착 보상
+    pending: float = 0.0
     stand_since: float = 0.0  # 지금 노드에 선 시각
     reached: bool = False  # 목적지에 한 번이라도 닿았는지
 
@@ -112,8 +204,13 @@ class NoAlgoEnv(gym.Env):
 
     def __init__(self, stage=3, jitter=0.0,
                  reward: RewardConfig | None = None, main_map=C.MAIN_MAP,
-                 alt_map: str | None = ALT_MAP):
+                 alt_map: str | None = ALT_MAP,
+                 other_maps: tuple[str, ...] = OTHER_MAPS):
         super().__init__()
+        # [수정 2026-12-11] 10차 검토: 지도 섞기용 다른 실제 지도(필요할 때
+        # 불러옴)와 라이브락 기록
+        self.other_maps = tuple(other_maps)
+        self.live = F.LiveTracker()
         self.jitter = jitter
         self.rc = reward or RewardConfig()
         self.main_graph = C.load_graph(main_map)
@@ -131,6 +228,7 @@ class NoAlgoEnv(gym.Env):
         self.outcome = ''
         self.kind = ''
         self.counts = collections.Counter()
+        self.wcounts = collections.Counter()  # 연속 대기로 더한 키 셈
 
     def set_stage(self, stage) -> None:
         """다음 reset 부터 쓸 단계(VecEnv.env_method 로 부름)."""
@@ -144,7 +242,7 @@ class NoAlgoEnv(gym.Env):
             wait = 0.0 if b.nxt else self.t - b.stand_since
             out.append(F.RobotView(b.rid, b.index, b.node, b.nxt, remain,
                                    wait, b.goal))
-        return out
+        return self.live.annotate(out)
 
     def _locks(self) -> dict[str, str]:
         locks = {}
@@ -181,12 +279,46 @@ class NoAlgoEnv(gym.Env):
             frontier = nxt
         return hops
 
-    def _sample(self, n: int, face: bool) -> tuple[list, list]:
+    def _lanes(self) -> list[list[str]]:
+        """한 줄 통로: 안쪽 노드가 모두 차수 2 인 경로(양끝 포함).
+
+        양끝은 차수가 2 가 아닌 노드(갈림길·막다른 곳). 막다른 곳으로 이어진
+        통로(예: H3-A5)도 포함. 지도별로 한 번 계산해 둠.
+        """
+        cache = getattr(self.graph, '_rl_lanes', None)
+        if cache is not None:
+            return cache
+        g, lanes, seen = self.graph, [], set()
+        for u in sorted(g.adj):
+            if len(g.adj[u]) == 2:
+                continue
+            for v, _ in sorted(g.adj[u]):
+                path = [u, v]
+                while len(g.adj[path[-1]]) == 2:
+                    a, b = (w for w, _ in g.adj[path[-1]])
+                    path.append(b if a == path[-2] else a)
+                k = (min(path[0], path[-1]), max(path[0], path[-1]),
+                     len(path))
+                if k not in seen:
+                    seen.add(k)
+                    lanes.append(path)
+        g._rl_lanes = lanes
+        return lanes
+
+    def _sample(self, n: int, face: bool,
+                lane: bool = False) -> tuple[list, list]:
         nodes = sorted(self.graph.nodes)
         rng = self.np_random
+        lanes = self._lanes() if lane else []
         for _ in range(1000):
             starts, goals = [None] * n, [None] * n
-            if face and n >= 2:
+            if lanes and n >= 2:
+                # 한 줄 통로 양끝에서 서로의 끝으로
+                path = lanes[int(rng.integers(len(lanes)))]
+                a, b = path[0], path[-1]
+                i, j = rng.choice(n, 2, replace=False)
+                starts[i], goals[i], starts[j], goals[j] = a, b, b, a
+            elif face and n >= 2:
                 a = str(rng.choice(nodes))
                 far = [v for v, h in sorted(self._hops(a).items())
                        if 2 <= h <= 6]
@@ -203,6 +335,30 @@ class NoAlgoEnv(gym.Env):
                 continue
             if self.graph is self.main_graph and n == 3 and \
                     cases.key(starts, goals) in cases.HELD_OUT:
+                continue
+            if self.graph is self.main_graph and n == 3 and \
+                    self.stage.exclude_main and \
+                    cases.key(starts, goals) in main_exclude():
+                continue
+            return starts, goals
+        raise RuntimeError('시나리오를 만들지 못함')
+
+    def _sample_work(self, n: int) -> tuple[list, list]:
+        """[수정 2026-12-12] MAIN 작업 지점 사례(로봇마다 작업 흐름 하나)."""
+        rng = self.np_random
+        for _ in range(1000):
+            starts, goals = [], []
+            for _k in range(n):
+                a, b = WORK_FLOWS[int(rng.integers(3))]
+                starts.append(str(rng.choice(a)))
+                goals.append(str(rng.choice(b)))
+            if any(s == g for s, g in zip(starts, goals, strict=True)):
+                continue
+            if not (self._spread(starts) and self._spread(goals)):
+                continue
+            k = cases.key(starts, goals)
+            if n == 3 and (k in cases.HELD_OUT or (
+                    self.stage.exclude_main and k in main_exclude())):
                 continue
             return starts, goals
         raise RuntimeError('시나리오를 만들지 못함')
@@ -223,12 +379,48 @@ class NoAlgoEnv(gym.Env):
             sc = C.SCENARIOS['S1' if rng.random() < 0.5 else 'S2']
             self.kind = sc.name
             return list(sc.starts), list(sc.goals), [0, 1, 2]
-        if self.alt_graph is not None and rng.random() < st.p_alt_map:
+        suffix = ''
+        if st.mix is not None:
+            # [수정 2026-12-11] 10차 검토 지도 섞기
+            w = np.asarray(st.mix, dtype=float)
+            grp = int(rng.choice(3, p=w / w.sum()))
+            if grp == 0 and st.p_work and rng.random() < st.p_work:
+                # [수정 2026-12-12] 12차 검토: MAIN 작업 지점 사례
+                self.kind = 'work'
+                starts, goals = self._sample_work(n)
+                idx = sorted(int(i) for i in rng.choice(3, n, replace=False))
+                return starts, goals, idx
+            if grp == 1:
+                others = st.other or self.other_maps
+                m = others[int(rng.integers(len(others)))]
+                self.graph = C.load_graph(m)
+                suffix = '_' + m.replace('test_map_', '')
+            elif grp == 2:
+                from frybot_control.rl import gen_graph
+                s = int(rng.integers(gen_graph.POOL))
+                self.graph = C.load_graph(f'gen:{s}')
+                suffix = '_gen'
+        elif self.alt_graph is not None and rng.random() < st.p_alt_map:
             self.graph = self.alt_graph
-        face = rng.random() < st.p_face
-        self.kind = ('face' if face else 'random') + (
-            '_v04' if self.graph is self.alt_graph else '')
-        starts, goals = self._sample(n, face)
+            suffix = '_v04'
+        u = rng.random()
+        lane = u < st.p_lane
+        face = u < st.p_face
+        self.kind = ('lane' if lane else 'face' if face else 'random') + \
+            suffix
+        try:
+            starts, goals = self._sample(n, face, lane)
+        except RuntimeError:
+            # [수정 2026-12-11] 10차 검토: 이 지도에서 마주 보기·통로 시작을
+            # 못 만들면(가까운 노드가 많은 생성 그래프 등) 무작위 시작으로,
+            # 그래도 안 되면 v07 로 바꿔 뽑는다
+            try:
+                starts, goals = self._sample(n, False, False)
+                self.kind = 'random' + suffix
+            except RuntimeError:
+                self.graph = self.main_graph
+                self.kind = 'random'
+                starts, goals = self._sample(n, False, False)
         idx = sorted(int(i) for i in rng.choice(3, n, replace=False))
         return starts, goals, idx
 
@@ -254,6 +446,8 @@ class NoAlgoEnv(gym.Env):
             b.reached = b.node == b.goal
         self.t, self.last_progress, self.steps = 0.0, 0.0, 0
         self.outcome = ''
+        self.live = F.LiveTracker()
+        self.wcounts = collections.Counter()
         self._fill_queue()
         return self._obs(), self._info()
 
@@ -311,8 +505,13 @@ class NoAlgoEnv(gym.Env):
         phi0 = self._phi(b)
         at_goal = b.node == b.goal
         a = int(action)
-        reward = 0.0
+        # [수정 2026-12-11] 7차 검토: 실제 도착 때 쌓인 도착 보상을 지급
+        reward = self._clip(b.pending)
+        b.pending = 0.0
         if a != C.WAIT_ACTION and mask[a]:
+            if at_goal and b.reached:
+                # [수정 2026-12-11] 7차 검토: 목적지를 떠나는 이동 감점
+                reward += self._clip(-self.rc.leave_goal)
             views = self._views()
             me = next(v for v in views if v.rid == b.rid)
             n = F.slot_nodes(self.graph, me)[a]
@@ -320,32 +519,87 @@ class NoAlgoEnv(gym.Env):
             factor = (1.0 + self.np_random.uniform(-self.jitter, self.jitter)
                       if self.jitter > 0.0 else 1.0)
             dur = C.segment_time(d) * factor
+            src = b.node
             b.nxt, b.t_free = n, self.t + dur
             self.last_progress = self.t
             reward += self._clip(-self.rc.time_per_sec * dur)
-            if n == b.goal and not b.reached:
-                b.reached = True
-                reward += self._clip(self.rc.arrive)
+            # [수정 2026-12-11] 10차 검토: 전체 상태 재방문 감점·조기 종료
+            views = self._views()
+            k = self.live.on_move(b.rid, src, n, views)
+            # [수정 2026-12-12] 연속 대기로 센 횟수도 더함
+            k += self.wcounts.get(F.state_key(views), 0)
+            reward += self._revisit(k)
         else:
+            stood = self.t - b.stand_since
             b.t_free = self.t + C.WAIT_SEC
             if not at_goal:
                 reward += self._clip(-self.rc.time_per_sec * C.WAIT_SEC)
+                # [수정 2026-12-12] 12차 검토: 목적지 밖 연속 대기 셈
+                m = self._wait_marks(stood, stood + C.WAIT_SEC)
+                if m:
+                    key = F.state_key(self._views())
+                    self.wcounts[key] += m
+                    k = self.live.counts.get(key, 0) + self.wcounts[key]
+                    reward += self._revisit(k)
         reward += self._clip(self.rc.potential * (self._phi(b) - phi0))
-        if not self.queue:
+        if not self.queue and not self.outcome:
             self._advance()
         if not self.outcome and self._all_at_goal():
             self.outcome = 'success'
+        if self.outcome:
+            # 끝나는 step 에 아직 지급하지 않은 도착 보상을 모두 줌
+            reward += self._clip(sum(x.pending for x in self.bots))
+            for x in self.bots:
+                x.pending = 0.0
         if self.outcome == 'success':
-            reward += self._clip(self.rc.all_done)
+            fast = max(0.0, 1.0 - self.t / self.rc.fast_horizon)
+            reward += self._clip(self.rc.all_done
+                                 + self.rc.all_done_fast * fast)
         elif self.outcome == 'deadlock':
-            reward += self._clip(-self.rc.deadlock)
+            reward -= self._term(self.rc.deadlock)
         elif self.outcome == 'timeout':
             reward += self._clip(-self.rc.timeout)
+        elif self.outcome == 'livelock':
+            reward -= self._term(self.rc.livelock)
         if self.outcome:
             self.counts[(self.kind, self.outcome)] += 1
-        terminated = self.outcome in ('success', 'deadlock')
-        truncated = self.outcome == 'timeout'
+        # [수정 2026-12-11] 10차 검토: 시간 초과도 terminated(관측에 경과
+        # 시간이 있어 마르코프함. truncated 면 가치로 부트스트랩되어 감점이
+        # 거의 사라짐)
+        terminated = bool(self.outcome)
+        truncated = False
         return self._obs(), reward, terminated, truncated, self._info()
+
+    def _revisit(self, k: int) -> float:
+        """키 k 번째 방문의 재방문 감점(그리고 livelock 종료 표시)."""
+        r = 0.0
+        if self.rc.revisit and k >= self.rc.revisit_start:
+            r = self._clip(-self.rc.revisit * min(
+                k - (self.rc.revisit_start - 1), self.rc.revisit_cap))
+        if self.rc.livelock_k and k >= self.rc.livelock_k:
+            self.outcome = 'livelock'
+        return r
+
+    def _wait_marks(self, before: float, after: float) -> int:
+        """서 있은 시간이 before -> after 로 늘 때 지나는 셈 시점 수.
+
+        셈 시점은 wait_after + wait_every * j (j >= 1), 즉 10초를 넘긴 뒤
+        5초마다(15, 20, ...초).
+        """
+        if not self.rc.wait_after:
+            return 0
+        e, w = self.rc.wait_every, self.rc.wait_after
+
+        def n(x):
+            return max(0, math.floor((x - w) / e + 1e-9))
+        return n(after) - n(before)
+
+    def _term(self, base: float) -> float:
+        """교착·livelock 종료 감점 크기(양수, cap 으로 자르지 않음)."""
+        left = sum(not (x.nxt is None and x.node == x.goal)
+                   for x in self.bots)
+        return base + self.rc.term_time * left * max(
+            C.TIME_LIMIT_SEC - self.t, 0.0)
 
     def _advance(self) -> None:
         """결정할 로봇이 생길 때까지 시간을 진행한다(보상 없음)."""
@@ -368,6 +622,9 @@ class NoAlgoEnv(gym.Env):
                     b.node, b.nxt = b.nxt, None
                     b.stand_since = self.t
                     self.last_progress = self.t
+                    if b.node == b.goal and not b.reached:
+                        b.reached = True
+                        b.pending += self.rc.arrive
             if self._all_at_goal():
                 break
             self._fill_queue()

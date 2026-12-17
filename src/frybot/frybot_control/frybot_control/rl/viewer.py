@@ -23,6 +23,7 @@ import warnings
 
 from frybot_control.rl import common as C
 from frybot_control.rl import executor as X
+from frybot_control.rl import features as F
 
 COLORS = ('tab:red', 'tab:blue', 'tab:green')  # 로봇 번호 순 색
 
@@ -40,9 +41,15 @@ def load_policy(path: pathlib.Path):
     from sb3_contrib import MaskablePPO
     torch.set_num_threads(1)
     model = MaskablePPO.load(str(path), device='cpu')
+    # [수정 2026-12-11] 옛 225 모델도 재생(새 라이브락 관측 열을 뺌)
+    cols = None
+    if model.observation_space.shape[0] != F.FULL_DIM:
+        from frybot_control.rl import expand_input
+        cols = expand_input.column_map()
 
     def act(obs, mask):
-        a, _ = model.predict(obs, action_masks=mask, deterministic=True)
+        x = obs if cols is None else obs[cols]
+        a, _ = model.predict(x, action_masks=mask, deterministic=True)
         return int(a)
     return act, int(model.num_timesteps)
 
@@ -78,11 +85,15 @@ def record(sc: C.Scenario, controller) -> tuple[list[dict], dict]:
 class View:
     """matplotlib 그림 한 장(노드·간선·로봇·락·목표·글자)."""
 
-    def __init__(self, map_id: str):
+    # [수정 2026-12-11] 4일차 나란히 보기용: 바깥에서 축(ax)을 받을 수 있게 함
+    def __init__(self, map_id: str, ax=None):
         import matplotlib.pyplot as plt
         self.plt = plt
         self.g = C.load_graph(map_id)
-        self.fig, self.ax = plt.subplots(figsize=(10, 4.6))
+        if ax is None:
+            self.fig, self.ax = plt.subplots(figsize=(10, 4.6))
+        else:
+            self.fig, self.ax = ax.figure, ax
         self.ax.set_aspect('equal')
         self.ax.axis('off')
         g = self.g

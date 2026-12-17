@@ -406,6 +406,7 @@
 - 발견(2026-11-27): 참조 0건인 정의는 `ceiling_view.write_latest`(10줄)와 파라미터 `web_url`(customer_ui_node)·`grace_sec`(nav2_watchdog)뿐. ruff F 는 유지 결정한 `planners/__init__.py` 5건만 남음
 - 발견(2026-11-27): 보류 중이던 D-11(`/frybot/state` 의 `ai` 키)과 D-22(`RobotStatus` 의 `task_id`·`plan_version`·`reached_index`·`node_id`·`arm_state`)는 I/F v0.3 의 31번·33번 필드 목록에 있어 삭제 대상이 아님(유지 결정과 일치)
 - 발견(2026-11-27): 설계 문서에 없는 코드 묶음은 Open-RMF 비교(`planners/rmf.py`, `schedulers/rmf_task.py`, `rmf_bridge/`, 약 790줄, 도우미 빌드본 없음), 비교용 플래너(`cbs.py`, `cooperative_astar.py`), 옛 호환(`hungarian*` 이름, `drive:=cmd_vel`). 삭제 여부는 사용자 결정 대기(이번에는 지우지 않음)
+  - 조치(2026-12-11): 작업 지시 48 F(사용자 결정). 비교용 플래너 `cooperative_astar`(T-117), 옛 이름 `hungarian*`(T-117), `drive:=cmd_vel`(T-118)을 지움. Open-RMF 비교 코드(`planners/rmf.py`, `schedulers/rmf_task.py`, `rmf_bridge/`)와 `cbs.py` 는 남김
 - 발견(2026-11-27): `fleet_core.on_robot_status` 의 T-49 주석 정정 줄이 "2초 뒤 오프라인"이라고 적혀 있었으나 코드는 1초(`tick` 의 `now - last_status > 1.0`, 2026-11-24 변경)
 - 조치(2026-11-27, 사용자 결정 "2번만 진행"): `[수정 날짜] … 삭제 …` 표기 27건과 `[수정 날짜] 주석 정정 …` 26건(합 53곳, 31개 파일)을 정리. 지운 코드의 자리 표시는 지우고, 지금 코드를 설명하는 내용은 날짜 표기 없이 남김. 주석 정정은 원문을 맞는 내용으로 고쳐 쓰고 정정 줄을 없앰(위 "2초"는 1초로 고침). 코드·문자열은 바꾸지 않음. 대상 파일 합계 12,501 → 12,442줄
   - 이번 정리는 "지운 자리에 이유를 주석으로 남김" 규칙의 예외(사용자 승인). 삭제 이유는 위 "조치 (3단계 1차·2차, 2026-11-20)"와 2026-11-17 규칙 준수 점검 절에 남아 있음
@@ -425,6 +426,7 @@
   - 조치(2026-12-01): 조리 팔 작업에 `cancel_arm`을 보내고 취소 결과(또는 10초)까지 팔·웍을 놓지 않음(T-71). 단위 시험 수정 전 실패·수정 후 통과, 가짜 구동부 통합에서 두 팔 `CANCELED`. 실기기 확인 필요
 - 발견(F2, 중간, [안전]): `cook_arm_driver`가 종료(SIGINT) 때 실행 중인 작업 스레드를 멈추지 않아 정지 뒤 다음 `send_angles`가 나갈 수 있음
   - 조치(2026-12-01): 종료 표시를 작업 멈춤 조건에 넣고 종료 때 스레드가 끝나기를 2초 기다린 뒤 한 번 더 정지(T-72). `serving_arm_driver`는 이동 대기 루프가 0.1초마다 종료를 확인해 해당 없음. 12-01 실행에서 구동부가 SIGINT를 무시한 것은 원격에서 `setsid nohup … &`로 띄운 방식 때문(코드 원인 아님). 실기기 확인 필요
+  - 조치(2026-12-14): 작업 지시 54, T-122. 12-14 실기기에서 다시 SIGINT 뒤 자세가 계속 나감. 원인은 `ssh -tt`(대화형) launch 가 SIGINT 를 자식에게 넘기지 않아 T-72 의 `finally` 에 닿지 않은 것과, SIGTERM 에서 취소 요청 없는 목표에 `canceled()`(traceback). 구동부가 신호를 직접 받아 그 자리에서 멈춤 표시·정지, 명령은 같은 잠금 안에서 멈춤 확인 뒤 보냄, 종료 중 거절, 결과 `SHUTDOWN`(abort), 4 s 강제 종료. `cook_arm.launch.py`·`serving_arm.launch.py` 가 SIGINT 를 넘김. 위 "`serving_arm_driver` 해당 없음"은 틀림(같은 증상, 함께 수정). PC 실제 SIGINT 0.1 s 안 정지·이후 명령 0·1 s 안 종료. 실기기 확인 필요
 - 발견(F3, 중간, [안전]): 실측 지도에서 MOVE 임무를 취소해도 `pending_goal`이 남아 취소된 목적지로 다시 출발할 수 있음(R16-01 ①의 MOVE 잔여분)
   - 조치(2026-12-01): MOVE 취소 때 `pending_goal`·양보 상태를 지움(T-73). 단위 시험 수정 전 실패(B1까지 감)·수정 후 통과
 - 발견(F4, 중간): `cook_arm_driver`가 `speed` 파라미터를 두 번 선언해 0이 아닌 값을 주면 노드가 뜨지 않음
@@ -475,6 +477,11 @@
 | Q7 | `scripts/gz_compare.sh`, `relocalize.py` | 참조 없음, 임시 도구 |
 | Q8 | I/F v0.2 → v0.3 이름 왕복 이력 주석(약 110줄) | 종결(2026-12-09, 작업 지시 39): 예외 승인 후 이름 왕복 이력 주석 정리 |
 | Q9 | 런치가 넘기지 않는 노드 파라미터(약 45개), `FleetCore` 생성자 인자 11개, `drivers:=pinky_pro`, `navigator.launch.py`의 `mode:=sim`, `docking_candidates` 키, `/api/layout`의 안 읽는 키 | 외부에서 쓰는지 |
+
+- 조치(2026-12-11): 작업 지시 48 E, T-115. Q1·Q2 의 IK·웍질·간섭 계산(`kinematics`, `wok_toss`, `cook_cell`, `choreography`)과 1단계 시뮬 도구(`cell_check`, `cell_demo`, `cell_scene`, 메시, 팀 동작 사본)를 지움. `cook_cell.launch.py` 는 Master + 대역·가짜 조리 팔 PC 통합용으로 남김(IK·장면 노드 뺌)
+- 조치(2026-12-11): 작업 지시 49. Master 의 장면 상태 토픽 `/frybot_arm/cell_state`(받는 쪽 `cell_scene` 은 48 E 에서 지움, I/F 목록에 없음)와 그것에만 쓰이던 키프레임 이벤트 처리(`_apply_event`·`_publish_scene`·`_make_scene_pub`, `cell_types.SCENE0`·`Keyframe.event`, `cell_motion._GRIP_OBJECT`)를 지움. 동작 변경 없는 정리(T-번호 없음). 피드백 진행률은 그대로. pytest 494 passed, 가짜 조리 팔 PC 통합 결과 48 과 같음, 토픽 목록에 없음
+- 조치(2026-12-11): 작업 지시 48 F, T-116. Q4 Humble·Fortress 분기 삭제(생성 파일 바이트 같음, Gazebo 기동 확인)
+- 조치(2026-12-11): 작업 지시 48 F, T-117. Q7 의 `scripts/gz_compare.sh` 삭제(`relocalize.py` 는 참조가 있어 남김). Q3·Q5·Q9 는 이번에 건드리지 않음
 
 
 ## 2026-12-05 작업 지시 29 (품질 항목·의존성·navigator 정리)
@@ -531,13 +538,17 @@
   - 조치(2026-12-05): 작업 지시 32, T-97. 정지 중 도착한 성공은 공정 번호에 반영(`COOK_STOP_RESULT` 기록), 보류는 유지, RETRY_TASK 는 다음 공정부터. 마지막 팔 공정(내놓기)이 끝난 경우도 보류로 두고 READY 는 RETRY_TASK 뒤(팔은 움직이지 않음, 사람이 접시 확인). 시뮬 대역에서 `LOAD_BASKET` 전송 1회 확인
 - 발견(R05-07, 중간): 취소 결과가 오기 전에 `RESUME ALL`이면 늦게 온 취소 결과로 조리가 `SUSPENDED(CANCELED)`. 해제 직후 팔 목표가 옛 정지 목록으로 거절되는 틈도 있음(T-85의 팔 쪽 대응 없음, 확인 필요). 실행 확인
   - 조치(2026-12-05): 작업 지시 32, T-97(조리 쪽). 팔 작업 결과가 오기 전(`j.busy`) COOK RETRY_TASK 는 거절 "팔 정지 결과 대기 중: …(최대 10초) 다시 시도하세요.". ESTOP ALL 때 취소 시각을 기록해 10초(`COOK_CANCEL_WAIT`) 넘게 결과가 없으면 팔을 놓음(`COOK_STOP_WAIT`). 팔 쪽 "해제 직후 옛 정지 목록으로 거절되는 틈" 은 확인하지 않음
+  - 조치(2026-12-11): 작업 지시 48 B, T-112(서빙 팔 쪽). 정지로 취소한 서빙 팔 작업의 결과(또는 `ARM_STOP_WAIT` 10초)까지 재개를 미루고(응답 "팔 정지 결과 대기", 기록 `ARM_STOP_WAIT`·`ARM_STOP_RESULT`), 그 결과는 팔을 놓는 신호로만 씀. 단위 3건, v07 시뮬. 10초 뒤 온 옛 결과는 여전히 구분 못 함(목표 식별 없음, R09-07). 실기기 확인 필요
 - 발견(R05-08, 중간): T-85의 E_STOP 결과 재계획에 상한·알람 없음(`fleet_core.py:2306-2314`). 로봇이 계속 `E_STOP`을 돌려주면 0.5초마다 재계획(실행 확인: 60초 116회, `fail_count` 0). 로봇은 서 있으나 관리자에게 보이지 않음
+  - 조치(2026-12-11): 작업 지시 48 A, T-111. 같은 목적지로 E_STOP 결과가 20초(`ESTOP_STUCK_SEC`, 잠정) 넘게 이어지면 다시 계획하지 않고 `ESTOP_STUCK` 으로 임무 보류·관리자 알람 한 번(임무 없는 복귀는 포기). 단위 3건, 실기기 확인 필요
 - 발견(낮음, 시뮬 한정): 대역 `arm_controller`는 키프레임 없는 작업의 취소를 거절해 `ESTOP ALL`에도 끝까지 가고, 재개 때 같은 공정을 한 번 더 함
 
 ### 팔 구동부 (T-80, T-81, T-82)
 
 - 발견(R05-09, 중간): T-81로 수락 때 잡는 `busy` 잠금이 풀리지 않는 경로. (a) 목표 응답 전송이 실패하면(`send_goal_response`의 `RCLError`, 예: 보낸 쪽이 사라짐) rclpy가 execute를 부르지 않음. 보낸 쪽이 사라져도 응답 전송이 성공하면 실행 경로는 이어짐 (b) `cook_arm_driver.py:607-609`의 `params.get`이 `try/finally` 밖이라 `params_json`이 dict가 아니면 예외. 재기동 전까지 모든 목표 거절(팔은 멈추는 쪽). 읽어서 확인(rclpy `action/server.py`)
+  - 조치(2026-12-11): 작업 지시 48 C, T-113. (a) 수락 뒤 5초(`EXEC_START_SEC`) 안에 실행이 시작되지 않으면 상태 타이머가 잠금을 풂(늦은 실행은 다시 잡아 보고 못 잡으면 REJECTED), (b) 새 `job_params.load`(JSON 객체가 아니면 BAD_PARAMS, 잠금 풂). Master·arm_controller 는 `load_or_empty`. 단위 3건, jetcobot2·3 재배포 필요, 실기기 확인 필요
 - 발견(R05-10, 중간, [안전], 확인 필요): 젓기 시간표에서 오른팔 `grab`(8.6 s)과 다음 줄(9.0 s) 사이 여유 0.4 s. 오른팔이 늦어도 웍 팔은 제시간에 출발해 겹침 시각이 어긋나고 경고 로그뿐(`cell_motion.py:162-187`, `cook_arm_poses.yaml:56-58`). `test_timeline_late_previous_starts_right_after`가 이 동작을 기대값으로 둠
+  - 조치(2026-12-11): 작업 지시 48 E, T-115. 젓기 시간표(`cell_timelines`, Master `_execute_timeline`)를 5단계 볶음밥과 함께 지워 해당 없음
 - 발견(낮음): `cook_arm_driver` 실행 중 예외 때 `_halt()`가 없고 상태가 작업 이름으로 남음(`:619-633`, 12-05 이전부터). Master의 생존 신호 경로(`_stop_reason`, `_on_goal` 거절)와 `fms_watch.py`(`timeout <= 0`, 해제 복귀, 경계값)에 단위 시험 없음
 - 문제 없음: 정지 목록 이름 일치(`cook_arm_a`·`cook_arm_b`·`cook_cell`·`robot_id`), `FmsWatch` 시계(`time.monotonic`)·잠금, 끊김·정지 판정 뒤 정지 명령, 한 팔 실패·취소 때 다른 팔 취소, 두 `fms_watch.py`의 코드 동일
 
@@ -546,8 +557,9 @@
 - 발견(R05-11, 중간, 확인 필요): 사람 없음 관측이 `vacant_sec`(8초) 이어지면 이용 중 테이블을 종료(`restaurant.py:892-900, 926-935`). 주문 전이면 바로 `AVAILABLE`이 되어 다음 손님 배정 가능. `occupancy_guide`·`occupancy_gate`와 무관하게 관측만 오면 동작. 로봇 `ARRIVED` 뒤 13초 안에 앉지 못한 경우, 음식 전달 뒤 8초 자리 비움(회수 출발)도 같은 뿌리. `WAIT_EMPTY_*`는 0 프레임 한 장으로 풀림. 실물 카메라 미검출 빈도 확인 필요
 - 발견(R05-12, 중간): T-86과 T-94가 겹침. GUIDE 거절 방문은 `GUIDE_FAILED`인 채 `table_id`를 들고 남고 `uk_visit_active_table`이 이 상태도 진행 중으로 봄(`db.py:14`). 같은 테이블의 다음 방문은 `ASSIGNED`·`GUIDING`·`SEATED` 저장이 `IntegrityError` → `DB_REJECT`로 거절돼 활성 상태 동안 `visit` 표에 없고, 정상 종료 때 `LEFT` 행으로 처음 저장됨. 메모리 상태는 정상. 실행 확인(문서관리자도 메모리 DB로 재확인)
 - 발견(R05-13, 중간): `SET_GUIDE_TABLE` 거절 뒤 재시도 간격 없이 매 tick 재요청(`restaurant.py:389-406, 459-480`). 실행 확인(거절을 바로 돌려주는 대역 IO로 10초에 명령 28회, 알람 1회). 해당 조건은 `ok=false`가 돌아오는 명시적 거절(새 테이블이 `stations`에 없음, 재시작한 task_manager의 `unknown target`). 응답 자체가 오지 않으면 `retable`이 남아 재요청은 막히고 두 테이블이 잡힌 채 남음(아래 낮음 항목). 실제 task_manager 재시작에서 어느 쪽이 관찰되는지는 확인하지 않음
+  - 조치(2026-12-11): 작업 지시 48 D, T-114(사용자 결정). 자동 테이블 바꾸기(`SET_GUIDE_TABLE`·`RETABLED`·`GUIDE_RETABLE`)를 지움. 배정 테이블에 사람이 있으면 알람 `GUIDE_TABLE_OCCUPIED` 만, 재요청 없음
 - 발견(R05-14, 낮음~중간, 확인 필요): 바꾸기 대기 중 옛 테이블 번호의 이벤트(`ASSIGNED`·`REASSIGNED`)가 `RETABLED`보다 먼저 오면 새 테이블을 놓고 뒤따르는 `RETABLED`를 버림(`restaurant.py:436-456`). 관제는 새 테이블로 안내, 매장은 옛 테이블로 앎. 모델 수준 실행 확인, 실제 순서 빈도는 확인 필요
-- 발견(R05-15, 중간): T-79의 칸 유지가 내놓기 실패(`REJECTED`·`ARM_OFFLINE`·전체 정지 취소) 뒤 `CANCEL_TASK`에도 적용(`fleet_core.py:3102-3103, 3160-3163`). 칸을 비울 관리자 수단이 없어 기본 3칸이 차면 다음 COOK이 알람 없이 대기. 실행 확인
+  - 조치(2026-12-11): 작업 지시 48 D, T-114. 테이블 바꾸기가 없어져 해당 없음
 - 발견(낮음): `SET_GUIDE_TABLE` 무응답이면 옛·새 테이블 둘 다 `ASSIGNED`로 남음. SERVE·COLLECT 재요청 수락 콜백이 거절마다 한 겹씩 쌓여 약 1,000회 뒤 `RecursionError`(`restaurant.py:811-822`, 실행 확인 1,200회). GUIDE·COOK의 `TASK_REJECTED` 알람이 해결 표시되지 않음. `OCCUPANCY_LOST`는 한 번이라도 받은 뒤에만 남. `occ_since`가 관측 끊김을 넘어 이어짐. `ai_latest['occ_T{n}']`를 잠금 밖에서 씀(R16-12 연장, `central_control_node.py:386-387, 512`)
 - 발견(낮음, 시험): `test_task_reject.py`의 `persist`가 빈 대역이라 R05-12를, 한 번만 거절해 R05-13을 못 봄. `RETABLED` 순서 뒤바뀜 시험 없음. `central_control_node._submitted`·`_commanded` 배선에 단위 시험 없음
 - 문제 없음: `db.py` upsert, `ai_server.py` 프레임 검증(정상 프레임을 버리지 않음), `Restaurant.now` 시계 통일, SERVE·COLLECT 재요청 중복, T-78 관리자 target, `analyze.py`, `runlog.py`
@@ -623,6 +635,7 @@
 
 관제 코어
 - 발견(R09-05, 중간, 실기기 미검증): 공동 계획(`_plan_joint`, `fleet_core.py:1923-1942`) 대상이 `not estop and (route or pending_goal)`뿐이라 오프라인·보류 임무·양보 대기 로봇에도 새 경로를 채택시키고 `_adopt`가 `yield_to`를 지움. 단독 재계획 경로는 거르는데 이 경로는 안 거름. T-103으로 `ccbs`가 기본이 되어 실기기 기본 동작. `set_planner`(`:481-494`)도 같은 뿌리. 읽어서 확인
+  - 조치(2026-12-14): 작업 지시 53(T-121) 범위만. 막힌 길에서 기다리는 로봇(경로 없음, 기다림 시각 전)은 공동 계획 대상에서 뺌. 오프라인·보류 임무·양보 대기 로봇은 그대로(미수정)
 - 발견(R09-06, 중간): `ccbs`·`cbs`의 탐색 중단이 벽시계 0.25초라 같은 입력도 PC 부하에 따라 공동 계획 성공·실패가 갈릴 수 있음(R5-9 취지와 다름). `test_determinism.py`는 `sipp`·`independent_astar`만, 플래너를 명시한 시험은 전부 `sipp`, `_plan_joint`를 겨냥한 단위 시험 없음. `test_joint_planners.py:76-86, 103-109`는 해가 `None`이면 아무것도 확인하지 않고 통과
 - 발견(R09-07, 중간, [안전], 확인 필요): 팔 결과에 목표 식별이 없어(`on_arm_result`, `fleet_core.py:2480-2533`) `ARM_TIMEOUT`·`COOK_STOP_WAIT` 뒤 재시도한 임무에 옛 목표의 늦은 성공이 오면 진행 중 공정을 건너뛰고 다음 팔 작업이 나갈 수 있음. 실물 팔의 취소 뒤 결과 지연은 실기기 확인 필요
 - 발견(R09-08, 중간, 확인 필요): `task_manager_node`의 `send_route`·`arm_job`에 액션 서버 준비 확인과 수락 대기 제한이 없음(조리 팔만 F7 제한). `_ai`(`:302-308`)가 `d['decision']`을 검증 없이 읽어, 키가 빠진 `DONENESS`가 오면 구독 콜백 예외(:8100은 인증 없음, R7-1)
@@ -630,11 +643,14 @@
 
 - 발견(R09-24, 낮음~중간, 2026-12-10 추가): 임무를 마친 로봇이 같은 자리(예: 조리대 `D1_STOP`)에서 시작하는 다음 임무를 받을 수 있는데도 노드를 한 번 빠져나갔다가 다시 들어옴(조리대는 재도킹까지). 알고리즘(비용·재배정 기준)이 아니라 처리 순서 문제. 그 임무는 로봇이 바쁠 때 다른 로봇에 먼저 배정돼 있고, 방금 빈 로봇으로 넘기는 재배정 비교는 `rebalance_period` 2초마다만 도는데(`_schedule`), 홈 복귀는 `TASK_DONE`과 같은 순간에 계획돼(`_run_phase` → `_return_home`) 다음 주기에 바로 허가가 나감(`_drive`). 허가받은 구간은 끝까지 가야 함. 근거: 경량 시뮬 `archive/sim_runs_2026-12-10/20261210_01_ccbs_v07_demo` 3건(`TASK_DONE` 0.00 → `ZONE_GRANT RETURN` 0.04~0.06초 → `TASK_ASSIGN` 1.6~2.9초, 그 임무의 대기 13~27초). 아무에게도 배정되지 않은 대기 임무는 배정이 허가보다 먼저 돌아 해당 없음(`r.node == goal and not r.heading` 분기). 사용자가 본 실행은 확인하지 못함(확인 필요)
   - 수정안(미적용, 사용자 결정 대기): 2초 주기는 그대로 두고 임무가 `DONE`이 되는 순간 재배정 비교를 한 번 더 돌림(`_last_rebalance`를 되돌려 다음 주기의 `_schedule`이 `_drive`보다 먼저 비교). 넘기는 기준(이득 5초 초과, 배정 뒤 6초, 최대 2회)은 그대로. `fleet_core.py` 한 곳, 로봇 재배포 없음. 수정해도 남는 경우: 로봇이 떠난 직후 음식 완료, 배정 뒤 6초 이내·두 번 넘긴 임무, 이득 5초 이하(이것들은 기준 자체를 바꿔야 함). 확인할 것: 재배정 시각이 바뀌어 `fleet_bench`·시뮬 결과가 이전과 달라지므로 완료 수·대기·최소 간격을 전후 비교, `ccbs`에서 비교 한 번이 관제 주기 0.1초를 넘기는지 측정. 대안(복귀 허가를 2초 늦춤)은 모든 홈 복귀가 느려져 권하지 않음. 권장 시점은 4차 실기기 시험 뒤
+  - 조치(2026-12-11): 작업 지시 47 A, T-107. 위 수정안 그대로(임무 DONE 순간 `_last_rebalance` 를 되돌림, 기준 그대로). fleet_bench 전후 20개 조합 판정 같음·ccbs 수치 차 ±3 % 안, demo proto 1 → 0건, v07 1 → 1건(배정 뒤 6초 안, 남는 경우). 실기기 확인 필요
 
 매장 상태·웹·음성
 - 발견(R09-10, 중간): `POST /api/end_use`는 접근 통제 밖인데 본문의 `source`를 그대로 넘김. 같은 망의 기기가 `source:"ADMIN"`을 보내면 미전달 음식의 COOK·SERVE가 취소되고 이용이 강제 종료(`web_service_node.py:342-346`, `restaurant.py:262-275`). 읽어서 확인
 - 발견(R09-12, 중간): 음성 `('SERVE','ARRIVED') → serve_arrive`는 발화하지 않음. 관제의 SERVE 이벤트는 `LOADED`·`SERVING`·`DELIVERED`뿐(`central_control_node.py:387-391`). README 정정함
+  - 조치(2026-12-15): 작업 지시 59, T-124. `serve_arrive`를 관제가 내는 `DELIVERED`에 연결하고 대응표를 `voice_events.py`로 옮김
 - 발견(R09-13, 중간, 실기기 확인 필요): `frybot_voice`가 FryBot 런치와 맞지 않음. `arrival_monitor`는 전역 `/tf`의 `map→base_link`를 보는데 로봇 TF는 `/{pinky}/tf`·`base_footprint`. `voice_player`는 절대 이름 `/set_emotion`을 부름. `server_bridge`는 JSON이 아닌 입력·응답에 콜백 예외로 죽을 수 있음. 목록 밖 문장은 타이머 콜백에서 TTS를 동기 호출. 이유 없는 `except Exception` 4곳, `package.xml`에 `launch`·`launch_ros` 없음
+  - 조치(2026-12-15): 작업 지시 59, T-124. `set_emotion` 상대 이름, `server_bridge` JSON 예외 처리, `except Exception` 1곳 좁힘·2곳 이유 적음, `launch`·`launch_ros` 의존성. 남음: `arrival_monitor`(예제용), 타이머 안의 TTS 동기 호출. 표정·LED 는 실기기 확인 필요
 - 발견(R09-14, 낮음): `/frybot/event_log`에 dict가 아닌 JSON이 오면 콜백 예외(`central_control_node.py:400-405`). `ceiling_locator_node`가 순회 중 `self.status`를 다른 스레드가 바꿈, 기준 화면 갱신이 카메라 락을 잡고 1초 잠(`:92, 97, 183-187`). 테이블 화면에 `WAIT_EMPTY_COLLECT`·`WAIT_EMPTY_RELEASE` 문구 없음(`table.html:160`). `GetOrderState` 서비스만 콜백 그룹 없음
 
 로봇·기동
@@ -647,9 +663,11 @@
 
 조리 팔·AI·시뮬
 - 발견(R09-19, 중간, [안전], 확인 필요): Master가 작업 중 꺼지면 이미 보낸 하위 목표를 취소하지 않음(`master_controller.py:739-749`). 구동부는 task_manager 생존 신호만 보므로 받은 구간을 끝까지 재생하고 시간표의 뒤 작업은 나가지 않아 한 팔만 움직일 수 있음
+  - 조치(2026-12-14): 작업 지시 54, T-122(종료 신호로 꺼질 때만). Master 가 SIGINT·SIGTERM 을 직접 받아 새 작업을 거절하고 정지 사유 `SHUTDOWN` 으로 기존 루프가 하위 작업을 취소, 바깥 작업은 `SHUTDOWN` 으로 끝낸 뒤(최대 3 s) 꺼짐(4.5 s 강제 종료). PC 에서 전: traceback 0.24 s 종료·cook_arm_a 가 받은 자세 끝까지, 후: 0.11 s 에 팔 취소·0.36 s 종료. SIGKILL·전원 차단처럼 신호 없이 죽는 경우는 그대로(미수정, 구동부는 task_manager 생존 신호만 봄)
 - 발견(R09-20, 중간, [안전], 확인 필요): 한 팔 경로(`_execute`, `:287-293`)에는 "팔 노드 사라짐" 검사가 없어 구동부가 죽으면 Master가 무기한 대기(양팔 경로에는 있음). 양팔 구간에서 한 팔이 거절되면 다른 팔 취소 결과를 기다리지 않고 실패를 돌려줌(`:546-548`). Master의 생존 신호 구독이 실행 콜백과 같은 그룹(구동부는 T-99로 분리)
 - 발견(R09-21, 중간, 실기기 확인 필요): `guest_tracker`가 고정한 추적 번호를 놓치면 안내가 끝날 때까지 `visible=False`(다시 고정하는 길 없음, 로봇은 서는 쪽, `:168-188, 443-452`). `--view-port 0`이면 `/guides` 수신도 꺼짐
 - 발견(R09-22, 낮음): `occupancy_cam`이 관제가 꺼져 있으면 매초 최대 3초 멈춤, 구역 파일 형식 오류에 traceback 종료, 사람 수가 1↔2로 흔들리면 값이 확정되지 않음. `cook_arm_driver._wait`가 각도 `None` 연속을 `ARM_TIMEOUT`으로 보고. `params_json`이 dict가 아니면 Master·`arm_controller`도 예외(R05-09 (b)와 같은 뿌리)
+  - 조치(2026-12-11): 작업 지시 48 C, T-113(`params_json` 부분). Master·`arm_controller` 가 `job_params.load_or_empty` 로 읽어 객체가 아니어도 예외 없음. `occupancy_cam` 은 작업 지시 43으로 이미 지움, `cook_arm_driver._wait` 의 각도 None 은 그대로
 
 ### 이전 발견 재검토
 
@@ -660,7 +678,7 @@
 | R05-11 | 달라짐(보류 유지) | "도착 뒤 못 앉음"은 착석 확인(T-102)이 막음. 식사 중 8초 비움은 그대로 |
 | R5-5 | 달라짐 | 기본 `ccbs`에서 `_yield_instead` 미실행, 1.4배·0.4 m 기준은 `_make_way`·`_long_way`에만 |
 | R1-5, R16-29, R16-45, R16-47, R16-41 | 일부 해결 | `_on_exit`(컨텍스트가 살아 있을 때만 0 속도), 초기화 실패 `terminate` 두 번, 임시 폴더만 해결, docstring만 정정, `STALL`만 삭제 |
-| R16-02, R16-04, R16-06, R16-16, R16-17, R16-18, R5-13, R05-08, R05-15, R05-16, `_clear_dead_end` goal | 여전함 | `fleet_core.py:2381-2395, 3132-3171, 1909-1919, 1236-1243, 2408-2420, 3576-3579, 1768-1771, 1744`, `sipp.py:50`, `schedulers/__init__.py:136-141`, `offline_bench.py:929-933` |
+| R16-02, R16-04, R16-06, R16-16, R16-17, R16-18, R5-13, R05-08, R05-16, `_clear_dead_end` goal | 여전함 | `fleet_core.py:2381-2395, 3132-3171, 1909-1919, 1236-1243, 2408-2420, 3576-3579, 1768-1771, 1744`, `sipp.py:50`, `schedulers/__init__.py:136-141`, `offline_bench.py:929-933` |
 | R05-07 | 조리 해결, 서빙 팔 여전함 | 서빙 팔은 재개 직후 바로 `arm_job`, 늦은 `E_STOP` 결과 처리 없음 |
 | R16-12, R16-13, R7-1(:8100), R05-12, R05-13, R05-14, R16-46 | 여전함 | `central_control_node.py:360, 422-423, 498`, `restaurant.py:687-695, 783-789, 407-410, 483-491`, `web_service_node.py:301-310` |
 | R05-17 [안전] | 여전함 | `admin.html:207-216` `pointerdown` 즉시 전송, 재개·비상 정지 등에 확인 없음 |
@@ -719,3 +737,82 @@
 - `python3 -m pytest src/frybot` 466 passed(정리 전 기준선), ruff `F,B023,B007,E731`은 유지 결정한 `planners/__init__.py` 5건뿐, `frontend` `npm test` 58 passed
 - 경량 시뮬 `proto`에서 접수 → 안내 → 착석 확인 → 주문 → 조리 → 서빙 완료와 주문 API 9가지 호출 확인(위 실행 폴더)
 - 확인하지 못한 것: FastAPI·MySQL을 띄운 종단 경로, React 화면의 실제 서버 모드, 실기기 전부
+
+## 2026-12-10 팀 최종본 합침 점검과 배터리 (작업 지시 40)
+
+사용자 결정: 팀 최종본(`~/roscamp-repo-1` Pjt_1_20261210 76986eb, PR #23 병합, fetch 하지 않음)을 기준으로 두고 우리 수정을 그 위에 쌓는다. 점검만 했고 코드는 바꾸지 않았습니다. 보고서 `archive/sim_runs_2026-12-10/20261210_wo40_REPORT.md`.
+
+### 합침 상태
+
+- 발견(2026-12-10): 작업 공간 `src/frybot`(HEAD 965629e + 커밋 안 된 팀 12-10 변경 7134fb4·23136b3·4222154)은 "팀 76986eb + 우리만 바꾼 75개 파일"을 쌓은 조립본과 같음(다른 것은 작업 공간에만 있는 `test_dock_route_guard.py`의 `c.md_on = False` 한 줄, 팀 마커 도킹 때문에 필요). 교체하지 않음
+- 발견(2026-12-10): 3방향 비교(공통 조상 = 팀 2a7ce1a의 frybot/ = 우리 f67ae24): 같음 240, 둘 다 같게 바꿈 30(frybot_voice), 우리만 75(작업 지시 38 삭제, 38·39 주석, RL 플래너 `rl/`, README), 팀만 7(7134fb4 도구 동작), 둘 다 12(충돌 덩어리 있는 7개 중 6개는 팀이 가져간 우리 12-09 코드의 정리 전 사본이라 우리 판, `master_controller.py`는 작업 공간에서 합친 판. 코드가 엇갈리는 곳 없음)
+- 발견(2026-12-10): 우리 수정 생존: T-58~T-103·작업 지시 20~39 표기 66종 636건이 HEAD·조립본·작업 공간에서 같음. HEAD 시험 파일 모두 있음. `master_controller.py`에서 사라진 듯 보인 줄은 팀 12-10 분기 안으로 옮겨진 것
+- 발견(2026-12-10, 기획 확인): `src/frybot` 밖(api·backend·design·frontend·hardware·tools·.github·루트 sql/py/보고서)은 팀 76986eb과 같음. docs는 팀 파일 모두 같고 우리 문서 67개가 더 있음. 다른 것은 `FRYBOT_COMMANDS.md`(우리 쪽 ccbs 갱신 5곳, 팀에 쌓을 것)와 작업 공간 전용 `README.md`·`.gitignore`
+- 확인: 조립본 pytest 478 passed, ruff `F,B023,B007,E731` 6건(유지 5 + 팀 `test_tool_motion.py:7` F401 `time`), `fleet_bench rush --check` 판정이 12-09와 같음(cooperative_astar 5 실패 그대로). 작업 공간 `colcon build --packages-up-to frybot_bringup frybot_arm` 8개 성공, 경량 시뮬 v07 demo(`archive/sim_runs_2026-12-10/20261210_03_wo40_v07_demo`) 임무 10 완료·중단 0·계획 실패 0·도킹 이상 0
+- 조치(2026-12-10): 작업 지시 42, 팀 297a7c0·0cad71a(76986eb 다음 두 커밋, 볶음밥 = 젯코봇 도구 동작 `COOK_FRIED_RICE` 하나) 반영. 팀 diff 를 `patch -p1`로 합침(fleet_core.py 상수 `COOK_FRIED_RICE_STEPS = False`·`_cook_plan` 새 분기, test/conftest.py autouse fixture, 새 test_cook_fried_rice_tool.py, README cooking 행). 팀 주석 원문 그대로. 네 파일 모두 팀 0cad71a 판과 다른 줄이 반영 전 76986eb 판과 다르던 줄(우리 수정)과 같음(겹침 없음)
+  - 확인: pytest 482 passed(478 + 새 4), ruff `F,B023,B007,E731` 6건 그대로, `colcon build --packages-select frybot_control` 성공. PC 통합(도메인 79, 관제 + Master `cook_cell` + 가짜 조리 팔 2대, `archive/sim_runs_2026-12-10/20261210_06_wo42_cook_fried_rice_fake`): COOK FRIED_RICE 가 셀 작업 `COOK_FRIED_RICE` 하나로 나가 Master 가 자세 50개(오른팔 44·웍 팔 6, 계획 87.0 s)를 하나씩 보내고 50.4 s 에 `COOK_READY`·팔·웍 반납. 도중 `CANCEL_TASK` → 진행 중인 팔 하위 작업 취소, 임무 CANCELED, 팔·웍·칸 반납. 도중 `ESTOP ALL` → 팔 취소, `SUSPENDED(E_STOP)`·`hold COOK_FRIED_RICE`, `RESUME ALL` 뒤에도 보류 유지(T-97), `CANCEL_TASK` 로 정리. 실물 팔·도메인 73 은 건드리지 않음, 실기기 확인 필요
+  - 발견(낮음, 팀 신규, 미수정): conftest 의 autouse fixture 가 frybot_control 시험 전체를 예전 5단계로 돌려, 운영 기본값(도구 동작)의 전체 정지·재시도·취소 규칙(T-97 등)은 새 시험 4개 밖에서는 시험되지 않음. `RETRY_TASK` 가 셀 작업을 처음 자세부터 다시 보내는지는 이번에 확인하지 않음(확인 필요). `test_default_is_tool_motion` 은 소스 문자열을 정규식으로 읽음. 관제 계획 시간 100 s 와 Master 계획 87.0 s 가 다름(시간 제한 300 s 에만 쓰여 동작 영향 없음)
+- 조치(2026-12-10): 작업 지시 43(사용자 지시: 자리 점유는 `tools/occupancy_lab` 사용, 기존 cam 삭제). `frybot_ai` `occupancy_cam`(코드·시험 16개·구역 초안·시험 사진·entry point·`ament_index_python` 의존)을 지우고 송신기 `occupancy_lab_sender`(표준 라이브러리, 1초마다 `GET :5174/api/monitor?nonce=` → 테이블별 `TABLE_OCCUPANCY`, 판정 없는 의자가 있는 테이블·2초 넘게 오래된 응답·nonce 불일치·5174 무응답이면 보내지 않음)와 단위 시험 6개를 더함. `real.launch.py`(`store:=true`)·`sim.launch.py`의 `occupancy_camera:=true`가 송신기를 띄우고(occupancy_lab 자체는 안 띄움, 안내 로그), 인자 `occupancy_device`·`occupancy_show`·`occupancy_show_geometry`를 지우고 `occupancy_lab_url` 추가. README·COMMANDS 갱신
+  - 확인: pytest 472 passed(482 − occupancy_cam 16 + 새 6), ruff 6건 그대로, `colcon build --packages-select frybot_ai frybot_bringup` 성공, 런치 5조합 노드 목록(송신기는 sim·real store:=true 일 때만, real store:=false 는 안내 로그만). 가짜 `/api/monitor` + 경량 시뮬 v07(도메인 79, `archive/sim_runs_2026-12-10/20261210_07_wo43_occupancy_lab_sender`)에서 관제 테이블 점유가 가짜 값대로 바뀌고(사람 있음 → `TABLE_OCCUPIED_UNASSIGNED`), `PENDING_*`·`UNCALIBRATED` 의자의 테이블·오래된 응답·5174 무응답은 '모름', 15 s 뒤 `OCCUPANCY_LOST`. 실제 `run_lab.sh 2`를 잠깐 띄워 응답 형식이 README 와 같음을 확인(C920 `/dev/video2` 640x480, 좌석 영역 없음 `seats: []`, 확인 뒤 닫음). 좌석 영역·빈 기준 설정과 실물 판정은 실기기 확인 필요
+  - 발견(낮음, 팀 판, 미수정): `tools/occupancy_lab/run_lab.sh` 에 실행 권한이 없어 README 의 `./run_lab.sh 2` 가 Permission denied(`bash run_lab.sh 2` 로 실행). README 의 "팀의 `occupancy_cam` 과 동시에 열 수 없음" 문장은 이제 지운 프로그램을 가리킴
+
+### API 연결 (작업 지시 44, R09-01)
+
+- 조치(2026-12-10): 작업 지시 44(사용자 승인 "backend 수정해서 frontend 로 로봇 움직이기"). `backend/api/main.py`(팀 코드)에서 `FRYBOT_ROS_WEB_URL`이 있을 때만: `POST /api/visits`가 관제 `POST /api/visits`(CheckIn)를 먼저 불러 관제가 정한 테이블로 웹 방문을 만들고, 관제 방문 번호·세션을 그 접수 요청 기록(`web_request.operation_result`)에 남김. 주문은 이 연결을 써서 `FRYBOT_ROS_VISIT_BINDINGS` 없이 관제로 감(환경 변수는 남김). `POST /api/visits/{id}/end`는 관제 `/api/end_use`(source TABLET)로 전달. 방문 상태·테이블 목록·관리자 현황·주문·종료 때 관제 `/api/state`로 웹 방문(ASSIGNED → IN_USE → END_OF_USE)·테이블 상태·안내 단계(TO_ENTRANCE·GUIDING·ARRIVED·EXCEPTION)를 맞추고, 관리자 현황 `ros_connected`를 채움. 관제 거절은 409 에 `message`(관제 문구)를 실어 돌려줌. 관제 코드는 바꾸지 않음
+  - 확인: 이 PC 에 MySQL 8.0 을 sudo 없이 사용자 폴더(`~/opt/mysql80`, 127.0.0.1:3306)로 띄우고 팀 `db/init` 01·02·03 적용, 로컬 테이블을 관제 v07(6개, 좌석 2·2·4·4·2·2)에 맞춤(`archive/sim_runs_2026-12-10/wo44_checks/local_tables_v07.sql`). 경량 시뮬 v07(도메인 79, `archive/sim_runs_2026-12-10/20261210_08_wo44_frontend_flow`)에서 헤드리스 Chrome 으로 frontend 화면을 직접 눌러: 키오스크 2명 → 1번 테이블 배정·GUIDE → 안내 ARRIVED → 대역 자리 점유로 착석 확인 → 테이블 화면 볶음밥 주문 → COOK → SERVE → 주문 완료 → 이용 종료 → COLLECT → 테이블 AVAILABLE(events.csv 각 단계, 화면 캡처 9장). 맞는 테이블 없음 → 409 "지금은 맞는 빈 테이블이 없습니다.", 같은 요청 키 재전송은 관제 접수 없이 같은 결과, 착석 확인 전 주문 409, 세션이 다른 연결은 안내 EXCEPTION, 관제 관리자 END_USE → 웹 방문 END_OF_USE, `FRYBOT_ROS_WEB_URL` 없이는 예전처럼 DB 배정(관제 접수 없음). frontend `npm test` 58 passed(frontend 는 바꾸지 않음)
+  - 발견(낮음, 미수정): 팀 시드(`02_seed.sql`)는 테이블 3개(T1~T3, 좌석 2·4·4)라 관제 v07 의 4~6번을 배정받으면 웹 DB 에 행이 없어 503(4차 전에 팀 DB 에 4~6번 추가 필요, 좌석 수도 다름). 관제 접수 성공 뒤 웹 DB 저장이 실패하면 관제 방문만 남음(재전송하면 관제에 두 번째 접수). 관제 재시작(세션 변경)이면 진행 중 웹 방문은 EXCEPTION 으로 남고 다시 맞추지 않음(R09-02 그대로). 안내 실패(GUIDE_FAILED)한 웹 방문은 ASSIGNED 로 남음. 안내 로봇 번호·도착 예상 시간은 채우지 않음. 화면은 관제 거절 문구(`message`)를 보여 주지 않고 코드별 고정 문구만 보여 줌. 직원 호출·관리자 조작(시뮬 모드 밖 503)은 그대로
+  - 팀 PR 범위: 우리만 바꾼 파일에 `backend/api/main.py`가 더해짐(backend README 의 ROS 연동 문단 포함)
+
+### 작업 지시 45 (B-15 조리 팔 미연결 표시, B-16 착석 전 주문 안내)
+
+- 발견(B-15, 중간): 조리 팔 구동부 보고(`/fleet/arm_status`)를 한 번도 받지 못해도 관리자 화면이 조리 팔을 "대기"로 보여 줌(`_cook_arm_device` 가 관제 작업으로 추정)
+  - 조치(2026-12-11): 작업 지시 45, T-104. 보고 없음은 OFFLINE "연결 안 됨"(조리를 받으면 ERR_001 알람), 관리자 화면 머리줄 "연결 안 됨 N". 단위 4건, 관제만(팔 없음)·경량 시뮬 화면 확인. 실기기 확인 필요
+  - 발견(낮음, 미수정, 기획 결정 대기): 서빙 팔도 같은 구조. `mobile_controller._publish_arm` 이 팔 구동부 유무와 무관하게 로봇 id 로 IDLE 을 보고해 `serving_arm:=real` 인데 구동부가 없어도 "대기"로 보임. 보고 자체가 없으면 `_serving_arm` 이 추정값(`reported=False`, 상세에 "(보고 없음)")
+    - 조치(2026-12-11): 작업 지시 47 D, T-110. 팔 구동부(실물·대역)가 `/<robot>/serving_arm/status` 를 2 Hz 로 내고 `mobile_controller` 가 그 값을 넘김(받은 적 없음 "연결 안 됨", 3초 끊김 "연결 두절"), 관제는 그 로봇에 SERVE·COLLECT 를 주지 않고 알람 `ARM_OFFLINE`. v07 시뮬·가짜 구동부 PC 통합 확인, 로봇 3대·jetcobot1 재배포 필요, 실기기 확인 필요
+- 발견(B-16, 중간): frontend 테이블 화면이 착석 확인 전에도 주문 확인을 켜고, backend 자체 409 `VISIT_NOT_ALLOWED` 에 이유가 없어 "직원을 불러 주세요"만 보임
+  - 조치(2026-12-11): 작업 지시 45, T-105. backend `order_refusal` 이유 문구, frontend `ApiError.serverMessage`·방문 IN_USE 일 때만 주문 확인·착석 전 안내 문구. frontend 62 passed(새 4), 경량 시뮬 v07 + MySQL + backend + frontend 헤드리스 Chrome 확인. 실기기 확인 필요
+
+### 작업 지시 46 (테이블 화면 메뉴 사진)
+
+- 발견(낮음): backend `GET /api/menu` 가 `image_url` 을 싣지 않아 테이블 화면 메뉴 카드가 "메뉴 사진" 자리 표시만 보임(사진 파일·화면 코드는 있음)
+  - 조치(2026-12-11): 작업 지시 46, T-106. `web_menu` 가 메뉴 이름으로 `image_url` 을 채움(`MENU_IMAGES`, 모르는 이름 None). 팀 DB 는 그대로. frontend 64 passed(새 2), 확인용 :8001·:5181 화면 캡처. 실기기(태블릿) 확인 필요
+
+### 팀 12-10 추가 코드 (보고만, 미수정)
+
+- 발견(R10-08, 중간, [안전], 켰을 때만): 23136b3 조리대 마커 도킹(`MARKER_DOCK=1`, 기본 꺼짐). `D1_IN` 허가만 보고 분기해 `D1_STOP`에는 허가·락 없이 들어감, `_marker_dock` 루프가 비상 정지·취소·선점만 보고 관제 끊김(`_fms_alive`)·위치 추정 끊김(`_loc_lost`)은 안 봄, 외부 `aruco_dock_counter.py`가 `/pinkyN/cmd_vel`에 직접 냄, `/dock/cmd`·`/dock/state`가 전역 이름이라 한 대만 가능, 새 실패 사유 `MARKER_DOCK_FAILED`·`MARKER_DOCK_TIMEOUT`이 관제 재시도 목록·`NavigateRoute.action` 주석에 없어 바로 보류. 규칙: 표기 `[프로토A+ 2026-12-10]`, 환경 변수 설정, 80자 초과. 꺼져 있으면 기존 동작과 같음(조립본 시험). 4차 실기기 시험에서는 켜지 않기를 권함
+  - 조치(2026-12-16, 토픽 이름만): 작업 지시 64, T-127. `/<로봇>/dock/cmd`·`/<로봇>/dock/state`로 나눔. 남은 것: `D1_STOP` 허가·락, 관제·위치 추정 끊김, 실패 사유, 도킹 프로그램이 `/<로봇>/cmd_vel`에 직접 냄. 위 "기본 꺼짐"은 발견 당시 설정이고, 지금 `MARKER_DOCK` 기본값은 켜짐(2026-12-15 팀 PR #27)
+- 발견(R10-09, 낮음): 7134fb4 도구 동작. 자세 단위 재생 중에도 취소·정지 목록·FMS_LOST로 멈춤. 두 팔 간섭 검사 없음, Master가 `cook_cell`과 상관없이 `cell_motions` 작업을 받음(관제 COOK 보류·재시도 T-97과 맞는지 실기기 확인 필요). `ArmJob.action`의 "play trajectory … 실물도 keyframes 재생" 주석은 코드와 다름(실물은 `steps`만), 52~53행 "주석 / 정정" 줄 나뉨, `test_tool_motion.py`의 안 쓰는 `import time`
+  - 조치(2026-12-11): 작업 지시 47 C, T-109. Master 가 셀 작업·한 팔 작업 모두 쓰는 팔을 표시하고 바쁜 팔의 바깥 작업은 거절(C-5, PC 통합에서 자세 단위 동작의 팔을 `steps` 에서 읽도록 함께 고침), 도구 동작 재시도는 두 팔이 대기 자세(3도 미만)일 때만(C-1), `ArmJob.action` 주석을 실제(`play: steps`)에 맞추고 `test_tool_motion.py` 의 `import time` 삭제(C-3), cook_cell 파라미터 삭제(C-10). 두 팔 간섭 검사는 여전히 없음. 실기기 확인 필요
+
+### 배터리
+
+값의 출처: `pinkylib` `battery_percentage()` = (전압 − 6.8) / (7.6 − 6.8) × 100 을 0~100으로 자름(11-18 로봇 사본 `archive/real_test_2026-11-18/robot_drivers/pinky1/pinkylib_battery.txt`). 0~100 단위가 맞아 R2-3은 해소(로봇에 지금 설치된 판이 같은지는 실기기 확인 필요). 0.1 V가 12.5 %p.
+
+- 발견(R10-01, 중간): 전압 기반 %가 크게 흔들림. 11-28 bag에서 pinky2 5초 사이 0.191 V(23.8 %p). 낮음 판정 폭(25 → 30 %, 5 %p)보다 큼. 수정안: 이동 평균·중앙값(예: 30초), 기준은 실측 뒤
+  - 조치(2026-12-11): 작업 지시 47 B, T-108. 판단값 = 최근 60초 보고값 상위 10 %, 낮음 해제·위험 기록 재무장은 30 % 이상 10초 유지(시뮬에서 판단값이 4 ↔ 31 % 를 오가 위험 기록이 반복되던 것을 찾아 더함). 단위·v07 시뮬 확인, 실기기 확인 필요
+  - 조치(2026-12-14): 작업 지시 52, T-120. 2026-12-14 실기기에서 케이블을 만질 때 0 % 가 85~135 s, 5 s 튐 79 → 33 → 79 % 가 나와 판단값 창으로 거르지 못함. 판단값 앞에 원값 뜀 거르기(15 %p 넘게 바뀐 값은 90 s 보류, 받아들인 뒤 150 s 안에 원래 수준으로 돌아오면 되돌림). 오늘 battery.csv 재생에서 위험 알람 3건 → 0건. 진짜 0 % 지속은 150 s 뒤 낮음. 실기기 확인 필요
+- 발견(R10-02, 중간, [안전]): I2C 읽기가 20번 실패하면 `get_voltage()`가 None → `pinky_battery` 타이머 콜백 TypeError로 노드가 죽고, `mobile_controller`는 마지막 값을 계속 보고(오래된 값 판정 없음). 수정안: None 건너뛰고 경고, `mobile_controller`에 오래된 값 판정(예: 30초). 로봇 코드라 재배포 필요
+- 발견(R10-03, 낮음~중간): 첫 배터리 메시지 전에는 파라미터 기본 100 %를 보고(최대 약 5초, 노드가 안 뜨면 계속)
+- 발견(R10-04, 중간): 충전 추정(`_charging_from_battery`)이 300초 창의 최저값보다 1 %p 오르면 충전으로 봄. R10-01 흔들림으로 잘못 걸릴 수 있고, 충전 중이면 20 %·5 % 알람이 꺼짐
+  - 조치(2026-12-14): 작업 지시 52, T-120(사용자 결정: 충전 판단은 관제, 충전 중 임무 제외). 관제가 홈에 선 로봇의 원값이 15 %p 넘게 뛰거나 99 % 이상(5 %p 이상 오름)인 상태가 30 s 이어지면 충전, 15 %p 넘게 내려간 상태 30 s 또는 홈을 떠나면 해제. 꽂아도 오르지 않으면 충전 아님. 충전 중·끝난 뒤 60 s 판단값 고정, 관제 판단 충전 중 임무·이동 제외. 로봇 쪽 추정(T-39, 실측 지도 늘 False)은 그대로. 오늘 기록 재생에서 pinky3 꽂음 3번 모두 30 s 뒤 충전, 10 s 꽂음·pinky1 무상승은 충전 아님. 실기기 확인 필요
+- 발견(R10-05, 낮음): 관리자 상세 칸 사유가 "배터리 부족 (25% 미만)"만 보여 25~30 %에서 낮음이 유지되는 이유를 설명하지 못함(이동 거절 문구에는 있음). 목록 막대의 40 % 경계는 실측 지도 동작과 무관(`standby_min_battery`는 가상 매장만)
+  - 조치(2026-12-11): 작업 지시 47 B, T-108. 상세 칸에 판단값(원값)과 "낮음 (30% 이상에서 해제)"
+- 발견(R10-06, 낮음): 로봇별 보고 배터리 시계열이 실행 기록(events.csv·로그)에 남지 않음. 11-28 bag의 전압으로만 계산 가능. 수정안: 다음 시험 bag에 `/pinkyN/battery/percent`·`/fleet/robot_status`를 함께 기록하거나 수신 간격 기록 도구에 battery·charging 열 추가
+  - 조치(2026-12-11): 작업 지시 47 B, T-108. 1초마다 `BATTERY_SAMPLE` → 실행 폴더 `battery.csv`(원값·판단값·충전·낮음), `analyze_run` 로봇별 요약
+- 발견(R10-07, 낮음): 관리자 화면 대상 목록 뱃지와 머리줄 집계가 홈 복귀 중인 로봇을 "대기"로 표시(상세 칸은 "복귀 중")
+  - 조치(2026-12-11): 작업 지시 47 B, T-108. 목록 뱃지·머리줄이 임무 없는 홈 복귀를 "복귀 중"으로 셈
+- 확인(2026-12-10): 경량 시뮬 v07(`archive/sim_runs_2026-12-10/20261210_04_wo40_battery`, pinky1·2의 `mobile_controller`를 `battery_topic`으로 다시 띄우고 시험 발행기로 값 지정, 코드 변경 없음) 9개 항목 통과: 홈 밖 24 % → `RETURN_HOME low_battery=24.0%` 20.3초 뒤 H1, 24 %에서 `MOVE_TO_VERTEX` 거절·`GO_HOME` 수락, 27·29.9 % 유지·31 % 해제 뒤 이동 접수, 15 % 경고 `LOW_BATTERY`, 4 % 오류 `CRITICAL_BATTERY`·기록 1회, 4~6 % 오르내림에 재기록 없음·31 % 뒤 4 %에서 재기록, 값이 오르지 않으면 홈에서도 충전으로 보지 않음. 관리자 화면 캡처 3장 같은 폴더 `wo40/`. 확인하지 못한 것: 값 흔들림(R10-01·04), 노드 사망·첫 값 지연(R10-02·03), 임무 중 하한 아래 → 모두 실기기 확인 필요
+- 참고: 시뮬 중 다른 세션의 실기기 런치(도메인 73, `runs/20261210_01_charge_detect_pinky1`)가 떠 있었고 그 사이 colcon 빌드를 한 번 함(symlink-install). 그쪽 영향은 그 세션에서 확인 필요
+
+### 결정 대기 (사용자)
+
+- R10-01~07 수정 시점(권장: 4차 시험 뒤. R10-02는 로봇 재배포가 필요해 고친다면 시험 전 배포 단계에)
+- R10-08·09를 팀(작성자)에게 전달할지, 우리가 고쳐 팀 저장소 PR에 넣을지
+- 팀 저장소 반영 PR 범위: 우리만 바꾼 75개 파일 + `test_dock_route_guard` 한 줄 + `FRYBOT_COMMANDS.md`
+
+## 2026-12-14 실기기 시험 중 발견 (작업 지시 51 → 54)
+
+- 발견(2026-12-14, 중간): 두 통로가 모두 막히면 NAV2_FAILED 우회를 끝없이 되풀이(`runs/20261214_03_real_pinky123` M0027, 151 s 동안 `ROUTE_RETRY try=1/2` 6번, 알람 없음). `on_route_progress` 가 노드마다 `fail_count` 를 0 으로 되돌리고, 우회는 실패 노드 하나만 피함
+  - 조치(2026-12-14): 작업 지시 53, T-121. NAV2_FAILED 만 10 s 기다림 → 같은 길 → 우회(임무·목적지 단위 최대 2번, 노드를 지나도 지우지 않음) → 서서 관리자 오류 알람 `PATH_BLOCKED`(이력 1번)·20 s 마다 처음부터. 임무는 보류하지 않음. 다른 실패 이유·T-33 은 그대로. 기다리는 로봇은 공동 계획(`_plan_joint`)에서 빼(R09-05 의 이 경우만 막음, 오프라인·보류·양보 로봇은 그대로). 단위 10건·모의 재현(알람 77 s)·실제 관제 노드 + 가짜 로봇 화면 확인, 실기기 확인 필요
+- 발견(2026-12-14, 중간, [안전]): 조리 팔 구동부가 SIGINT 뒤에도 자세를 계속 보냄(볶음밥 도중 `pkill -INT -f "ros2 launch frybot_arm cook_arm.launch.py"`, 약 5 s 뒤 SIGTERM 에서 멈추고 traceback, 10 s 넘게 안 꺼져 SIGKILL). 대화형 launch 는 SIGINT 를 자식에게 넘기지 않고(`send_sigint = not due_to_sigint or noninteractive`), SIGTERM 에서는 취소 요청 없는 목표에 `canceled()` 를 불러 `RCLError`. 서빙 팔 구동부·Master(R09-19)도 같은 증상
+  - 조치(2026-12-14): 작업 지시 54, T-122. 세 노드가 SIGINT·SIGTERM 을 직접 받아 멈춤 표시·정지·새 목표 거절, 결과 `SHUTDOWN`(abort), 강제 종료(구동부 4 s, Master 4.5 s). 두 팔 launch 는 OnShutdown 으로 구동부에 SIGINT 를 넘김. 관제는 그대로(조리 임무 `SUSPENDED SHUTDOWN`·알림, `ARM_RECOVER` → `RETRY_TASK` 로 완료 확인). 단위 전 실패·후 통과, PC 실제 SIGINT 8가지 경우 0.1 s 안 정지·명령 0·1 s 안 종료. 실기기의 10 s 멈춤 원인은 PC 에서 재현되지 않음(확인 필요). jetcobot1·2·3 재배포, 실기기 확인 필요

@@ -22,3 +22,8 @@ def v06b_map_env(monkeypatch: pytest.MonkeyPatch) -> str:
     """
     monkeypatch.setenv('FRYBOT_MAP_ID', V06B)
     return V06B
+
+
+# [수정 2026-12-11] 작업 지시 48 E(T-115): 시험 동안 예전 5단계 볶음밥으로
+# 두던 autouse fixture(_fried_rice_five_steps) 삭제. 스위치를 지워 모든
+# 시험이 운영과 같은 도구 동작 COOK_FRIED_RICE 로 돔
