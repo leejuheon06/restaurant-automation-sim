@@ -60,7 +60,11 @@ QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, history=Hist
 # [수정 2026-11-17] UR-18: PAUSE(일시 중단) 추가
 # [수정 2026-12-05] 작업 지시 35 C: ARM_RECOVER(조리 팔 대기 자세 복귀)
 FLEET_CMDS = ('PAUSE', 'ESTOP', 'RESUME', 'REASSIGN', 'CANCEL_TASK', 'RETRY_TASK', 'SET_SCHEDULER', 'SET_PLANNER', 'SET_STANDBY', 'MOVE_TO_VERTEX',
-              'GO_HOME', 'ARM_RECOVER')
+              'GO_HOME', 'ARM_RECOVER',
+              # [수정 2026-12-17] 작업 지시 78(T-139): 사고·사고 종료(이름은
+              # I/F 승인 전)
+              # [수정 2026-12-17] 작업 지시 82(T-140): 충돌 확인 이상 없음
+              'INCIDENT', 'INCIDENT_END', 'INCIDENT_CLEAR')
 
 
 class CentralControl(Node, RestaurantIO):
@@ -161,6 +165,9 @@ class CentralControl(Node, RestaurantIO):
         # [수정 2026-11-17] UR-03: AI 서버의 손님 추적 결과를 AMR 에게 전달
         self.pub_track = self.create_publisher(
             GuestTrack, '/frybot/guest_track', 10)
+        # [수정 2026-12-17] 작업 지시 76(T-137): 켜면 안내 중이 아닌
+        # 로봇의 추적 값도 visit_id 0 으로 냄(로봇의 사람 감속·정지용)
+        self.person_stop = p('person_stop', False).value
         # 0.25초마다 상태 갱신·발행, 밀린 임무 요청 전송
         self.create_timer(0.25, self._tick, callback_group=g_main)
         # AI 결과 HTTP 수신(0.0.0.0:ai_http_port)을 데몬 스레드에서 돌림
@@ -170,7 +177,7 @@ class CentralControl(Node, RestaurantIO):
         # (frybot_ai guest_tracker)에 POST. 바뀌면 바로, 아니면 1초마다
         # (AI 서버가 다시 떠도 고정이 이어지도록). 'none' 이면 보내지 않음
         self.guides_url = p('ai_guides_url',
-                            'http://127.0.0.1:8095/guides').value
+                            os.environ.get('FRYBOT_AI_GUIDES_URL', 'http://127.0.0.1:8095/guides')).value
         self.guides_sent = (None, 0.0)  # (마지막으로 보낸 목록, 시각)
         self.guides_thread = None
         self.guides_warned = False
@@ -492,14 +499,16 @@ class CentralControl(Node, RestaurantIO):
         if kind == 'GUEST_TRACK':
             # [수정 2026-11-24] 실제 AI 서버(frybot_ai guest_tracker)는
             # visit_id 를 모름. 없으면 그 로봇이 맡은 안내 방문으로 채우고,
-            # 안내 중인 방문이 없으면 내보내지 않음(대역 ai_server 는 그대로)
+            # 안내 중인 방문이 없으면 내보내지 않음(대역 ai_server 는 그대로.
+            # person_stop 이면 visit_id 0 으로 내보냄, 아래)
             rid = str(d['robot_id'])
             if 'visit_id' in d:
                 vid = int(d['visit_id'])
             else:
                 with self.lock:
                     vid = self.rest.guiding_visit(rid)
-            if vid:
+            # [수정 2026-12-17] 작업 지시 76(T-137): person_stop 이면 0 도 냄
+            if vid or self.person_stop:
                 self.pub_track.publish(GuestTrack(
                     stamp=self.get_clock().now().to_msg(),
                     robot_id=rid, visit_id=vid,
@@ -533,7 +542,10 @@ class CentralControl(Node, RestaurantIO):
 
 def main():
     """Central Control 노드를 6 스레드 실행기로 돌린다."""
+    from frybot_control.control_guard import node_lease
     rclpy.init()
+    # Keep the lease in the main frame until spin exits.
+    _guard = node_lease(rclpy.get_default_context().get_domain_id(), 'central_control')
     n = CentralControl()
     ex = MultiThreadedExecutor(num_threads=6)
     ex.add_node(n)

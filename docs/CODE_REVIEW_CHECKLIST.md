@@ -182,6 +182,7 @@
 - [x] `frybot_bringup/launch/real.launch.py` (46): `sim_cooking`, `ROS_DOMAIN_ID`, 맵 프로필
   - 발견(R7-2, 중간): 함께 쓰는 `frybot_bringup/config/robots.yaml`에 SSH 비밀번호와 로봇 IP가 있음. 아직 git에 없는 파일이라 그대로 커밋하면 저장소에 들어감. `~/.config/frybot/robots.yaml`로 옮기는 편이 나음
   - 조치(2026-11-18): 등록부를 `~/.config/frybot/robots.yaml`로 옮기고 패키지에는 비밀번호 없는 `robots.example.yaml`만 둠. `.gitignore` 추가, 등록부가 없으면 안내(T-30)
+  - 조치(2026-12-18): 사용자 결정으로 비밀번호 포함 저장소로 이동(`frybot_bringup/config/registry/`, 백업 `registry/backup/`, DB 계정 `backend/api/backend_local.env`). 저장소 파일이 없으면 예전 `~/.config/frybot/robots.yaml`을 읽음(작업 지시 92, T-151)
 - [x] `frybot_web/frybot_web/web_service_node.py` (101): 입력값 검증, 서비스 시간 초과, 관리자 명령 노출 범위
   - 발견(R7-1, 중간): 관리자 API가 인증 없이 `0.0.0.0`에 열림. 같은 Wi-Fi에서 `RESUME`(비상 정지 해제), `MOVE_TO_VERTEX`를 보낼 수 있음. `central_control_node.py`의 AI 수신(:8100)도 같음
   - 조치(2026-11-18): `web_service`의 `admin_local_only` 기본을 True로 바꿈. 런치 없이 띄워도 관리자 명령은 관제 PC(또는 `admin_token`)에서만 받음(T-34). AI 수신(:8100)은 그대로
@@ -649,12 +650,15 @@
 - 발견(R09-10, 중간): `POST /api/end_use`는 접근 통제 밖인데 본문의 `source`를 그대로 넘김. 같은 망의 기기가 `source:"ADMIN"`을 보내면 미전달 음식의 COOK·SERVE가 취소되고 이용이 강제 종료(`web_service_node.py:342-346`, `restaurant.py:262-275`). 읽어서 확인
 - 발견(R09-12, 중간): 음성 `('SERVE','ARRIVED') → serve_arrive`는 발화하지 않음. 관제의 SERVE 이벤트는 `LOADED`·`SERVING`·`DELIVERED`뿐(`central_control_node.py:387-391`). README 정정함
   - 조치(2026-12-15): 작업 지시 59, T-124. `serve_arrive`를 관제가 내는 `DELIVERED`에 연결하고 대응표를 `voice_events.py`로 옮김
-- 발견(R09-13, 중간, 실기기 확인 필요): `frybot_voice`가 FryBot 런치와 맞지 않음. `arrival_monitor`는 전역 `/tf`의 `map→base_link`를 보는데 로봇 TF는 `/{pinky}/tf`·`base_footprint`. `voice_player`는 절대 이름 `/set_emotion`을 부름. `server_bridge`는 JSON이 아닌 입력·응답에 콜백 예외로 죽을 수 있음. 목록 밖 문장은 타이머 콜백에서 TTS를 동기 호출. 이유 없는 `except Exception` 4곳, `package.xml`에 `launch`·`launch_ros` 없음
-  - 조치(2026-12-15): 작업 지시 59, T-124. `set_emotion` 상대 이름, `server_bridge` JSON 예외 처리, `except Exception` 1곳 좁힘·2곳 이유 적음, `launch`·`launch_ros` 의존성. 남음: `arrival_monitor`(예제용), 타이머 안의 TTS 동기 호출. 표정·LED 는 실기기 확인 필요
+- 발견(R09-13, 중간): `frybot_voice`가 FryBot 런치와 맞지 않음. `arrival_monitor`는 전역 `/tf`의 `map→base_link`를 보는데 로봇 TF는 `/{pinky}/tf`·`base_footprint`. `voice_player`는 절대 이름 `/set_emotion`을 부름. `server_bridge`는 JSON이 아닌 입력·응답에 콜백 예외로 죽을 수 있음. 목록 밖 문장은 타이머 콜백에서 TTS를 동기 호출. 이유 없는 `except Exception` 4곳, `package.xml`에 `launch`·`launch_ros` 없음
+  - 조치(2026-12-15): 작업 지시 59, T-124. `set_emotion` 상대 이름, `server_bridge` JSON 예외 처리, `except Exception` 1곳 좁힘·2곳 이유 적음, `launch`·`launch_ros` 의존성. 남음: `arrival_monitor`(예제용), 타이머 안의 TTS 동기 호출. 표정·LED 는 실기기 확인 완료(2026-12-16, 사용자 확인)
+  - 조치(2026-12-17): 작업 지시 68, T-130. TTS 합성을 작업 스레드로 옮김(제한 시간 `synth_timeout` 20초). 남음: `arrival_monitor`(예제용)
 - 발견(R09-14, 낮음): `/frybot/event_log`에 dict가 아닌 JSON이 오면 콜백 예외(`central_control_node.py:400-405`). `ceiling_locator_node`가 순회 중 `self.status`를 다른 스레드가 바꿈, 기준 화면 갱신이 카메라 락을 잡고 1초 잠(`:92, 97, 183-187`). 테이블 화면에 `WAIT_EMPTY_COLLECT`·`WAIT_EMPTY_RELEASE` 문구 없음(`table.html:160`). `GetOrderState` 서비스만 콜백 그룹 없음
 
 로봇·기동
 - 발견(R09-15, 낮음~중간, [안전], 확인 필요): `mobile_controller`의 관제 생존 판정이 벽시계 `time.time()`(`:519, 527-529`, 파일 전체 49곳, monotonic 0). Pi 시계가 뒤로 보정되면 `WAIT_FMS`가 그만큼 늦음. `fms_watch.py`·`pinky_driver`는 monotonic
+  - 조치(2026-12-17): 작업 지시 69, T-131. `hb_t`·`_fms_alive`를 `time.monotonic()`으로, 끊김·이어짐 로그 한 번씩. 같은 파일의 다른 `time.time()`은 그대로(라이다 스캔 시각 등은 T-131 남은 한계). 실기기 확인 필요
+  - 조치(2026-12-17): 작업 지시 79, T-131 추가 수정. 나머지 경과 시간 56곳도 `time.monotonic()`으로. 단위 시험만 함, 실기기 확인 필요
 - 발견(R09-16, 낮음, [안전]): `_blocked_backoff`가 거리를 오도메트리로만 재서 오도메트리가 멈추면 4초 × 0.05 m/s = 20 cm까지 물러남(`:1244-1315`). 전진 도킹 지도에서 `_creep` 후진에 뒤 라이다 검사 없음(`:1566-1593`, 지금 실기기 지도는 후진 도킹이라 v04·v05·proto 해당)
 - 발견(R09-17, 낮음~중간): `auto_localize._run` 스레드가 지도 로드 예외만 잡아, 다른 예외로 죽으면 `LOCALIZING`에 남고 관제가 그 로봇을 계속 제외(`:206-253`). `_arm_forward`가 예외로 끝나면 `arm_state`가 돌아오지 않아 이후 경로를 `ARM_BUSY`로 거절(`mobile_controller.py:1805-1828`)
 - 발견(R09-18, 낮음): `robot_remote` traceback 두 곳(host 없는 로봇, `--mount`에 꺼진 로봇)과 `--check`가 `MISSING`이어도 `OK`. `scripts/ceiling_locate.py`의 기본 장치가 `/dev/video0`(내장 웹캠, F5에서 빠짐). `scripts/relocalize.py`는 지도가 v001 고정. `serving_arm_driver`·`aruco_dock_detector`·`pinky_battery`의 `main`이 SIGTERM을 받지 않음. `pinky_driver` 모터 읽기 실패 경고가 30 Hz
@@ -781,6 +785,7 @@
 
 - 발견(R10-08, 중간, [안전], 켰을 때만): 23136b3 조리대 마커 도킹(`MARKER_DOCK=1`, 기본 꺼짐). `D1_IN` 허가만 보고 분기해 `D1_STOP`에는 허가·락 없이 들어감, `_marker_dock` 루프가 비상 정지·취소·선점만 보고 관제 끊김(`_fms_alive`)·위치 추정 끊김(`_loc_lost`)은 안 봄, 외부 `aruco_dock_counter.py`가 `/pinkyN/cmd_vel`에 직접 냄, `/dock/cmd`·`/dock/state`가 전역 이름이라 한 대만 가능, 새 실패 사유 `MARKER_DOCK_FAILED`·`MARKER_DOCK_TIMEOUT`이 관제 재시도 목록·`NavigateRoute.action` 주석에 없어 바로 보류. 규칙: 표기 `[프로토A+ 2026-12-10]`, 환경 변수 설정, 80자 초과. 꺼져 있으면 기존 동작과 같음(조립본 시험). 4차 실기기 시험에서는 켜지 않기를 권함
   - 조치(2026-12-16, 토픽 이름만): 작업 지시 64, T-127. `/<로봇>/dock/cmd`·`/<로봇>/dock/state`로 나눔. 남은 것: `D1_STOP` 허가·락, 관제·위치 추정 끊김, 실패 사유, 도킹 프로그램이 `/<로봇>/cmd_vel`에 직접 냄. 위 "기본 꺼짐"은 발견 당시 설정이고, 지금 `MARKER_DOCK` 기본값은 켜짐(2026-12-15 팀 PR #27)
+  - 조치(2026-12-17): 작업 지시 69, T-131. `_marker_dock`·`_md_turn`이 관제 끊김·위치 추정 끊김에 서서 기다리고, 돌아오면 이어 감(벽에 붙는 중이면 `MARKER_DOCK_FAILED`). 남음: `D1_STOP` 허가·락, 실패 사유의 재시도(C-02), 제어기가 죽었을 때 도킹 프로그램 정지. 실기기 확인 필요
 - 발견(R10-09, 낮음): 7134fb4 도구 동작. 자세 단위 재생 중에도 취소·정지 목록·FMS_LOST로 멈춤. 두 팔 간섭 검사 없음, Master가 `cook_cell`과 상관없이 `cell_motions` 작업을 받음(관제 COOK 보류·재시도 T-97과 맞는지 실기기 확인 필요). `ArmJob.action`의 "play trajectory … 실물도 keyframes 재생" 주석은 코드와 다름(실물은 `steps`만), 52~53행 "주석 / 정정" 줄 나뉨, `test_tool_motion.py`의 안 쓰는 `import time`
   - 조치(2026-12-11): 작업 지시 47 C, T-109. Master 가 셀 작업·한 팔 작업 모두 쓰는 팔을 표시하고 바쁜 팔의 바깥 작업은 거절(C-5, PC 통합에서 자세 단위 동작의 팔을 `steps` 에서 읽도록 함께 고침), 도구 동작 재시도는 두 팔이 대기 자세(3도 미만)일 때만(C-1), `ArmJob.action` 주석을 실제(`play: steps`)에 맞추고 `test_tool_motion.py` 의 `import time` 삭제(C-3), cook_cell 파라미터 삭제(C-10). 두 팔 간섭 검사는 여전히 없음. 실기기 확인 필요
 
@@ -794,7 +799,7 @@
 - 발견(R10-02, 중간, [안전]): I2C 읽기가 20번 실패하면 `get_voltage()`가 None → `pinky_battery` 타이머 콜백 TypeError로 노드가 죽고, `mobile_controller`는 마지막 값을 계속 보고(오래된 값 판정 없음). 수정안: None 건너뛰고 경고, `mobile_controller`에 오래된 값 판정(예: 30초). 로봇 코드라 재배포 필요
 - 발견(R10-03, 낮음~중간): 첫 배터리 메시지 전에는 파라미터 기본 100 %를 보고(최대 약 5초, 노드가 안 뜨면 계속)
 - 발견(R10-04, 중간): 충전 추정(`_charging_from_battery`)이 300초 창의 최저값보다 1 %p 오르면 충전으로 봄. R10-01 흔들림으로 잘못 걸릴 수 있고, 충전 중이면 20 %·5 % 알람이 꺼짐
-  - 조치(2026-12-14): 작업 지시 52, T-120(사용자 결정: 충전 판단은 관제, 충전 중 임무 제외). 관제가 홈에 선 로봇의 원값이 15 %p 넘게 뛰거나 99 % 이상(5 %p 이상 오름)인 상태가 30 s 이어지면 충전, 15 %p 넘게 내려간 상태 30 s 또는 홈을 떠나면 해제. 꽂아도 오르지 않으면 충전 아님. 충전 중·끝난 뒤 60 s 판단값 고정, 관제 판단 충전 중 임무·이동 제외. 로봇 쪽 추정(T-39, 실측 지도 늘 False)은 그대로. 오늘 기록 재생에서 pinky3 꽂음 3번 모두 30 s 뒤 충전, 10 s 꽂음·pinky1 무상승은 충전 아님. 실기기 확인 필요
+  - 조치(2026-12-14): 작업 지시 52, T-120(사용자 결정: 충전 판단은 관제, 충전 중 임무 제외). 관제가 홈에 선 로봇의 원값이 15 %p 넘게 뛰거나 99 % 이상(5 %p 이상 오름)인 상태가 30 s 이어지면 충전, 15 %p 넘게 내려간 상태 30 s 또는 홈을 떠나면 해제. 꽂아도 오르지 않으면 충전 아님. 충전 중·끝난 뒤 60 s 판단값 고정, 관제 판단 충전 중 임무·이동 제외. 로봇 쪽 추정(T-39, 실측 지도 늘 False)은 그대로. 오늘 기록 재생에서 pinky3 꽂음 3번 모두 30 s 뒤 충전, 10 s 꽂음·pinky1 무상승은 충전 아님. 완료(pinky2 실기기 2026-12-14, 사용자 결정 2026-12-17). 고정 시간은 그 뒤 120 s 로 바꿈
 - 발견(R10-05, 낮음): 관리자 상세 칸 사유가 "배터리 부족 (25% 미만)"만 보여 25~30 %에서 낮음이 유지되는 이유를 설명하지 못함(이동 거절 문구에는 있음). 목록 막대의 40 % 경계는 실측 지도 동작과 무관(`standby_min_battery`는 가상 매장만)
   - 조치(2026-12-11): 작업 지시 47 B, T-108. 상세 칸에 판단값(원값)과 "낮음 (30% 이상에서 해제)"
 - 발견(R10-06, 낮음): 로봇별 보고 배터리 시계열이 실행 기록(events.csv·로그)에 남지 않음. 11-28 bag의 전압으로만 계산 가능. 수정안: 다음 시험 bag에 `/pinkyN/battery/percent`·`/fleet/robot_status`를 함께 기록하거나 수신 간격 기록 도구에 battery·charging 열 추가

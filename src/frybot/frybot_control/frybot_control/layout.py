@@ -16,6 +16,40 @@ from .map_catalog import PROTO_MAP_ID, active_map_id, profile
 # 바닥 가로·세로와 조리 구역 쪽 벽 두께(cm)
 W_CM, H_CM, WALL_CM = 200, 100, 4
 SAFE_DIST = 0.155          # min centre distance between two AMRs (m): 12 cm body + margin
+# [수정 2026-12-17] 작업 지시 70: 지도별 값 추가(사용자 결정). 몸체가 앞뒤
+# 17.5 cm 라 0.155 면 앞뒤로 설 때 닿음. v06·v06b·v07 은 0.155~0.207 m 사이의
+# 노드 쌍이 없어 0.20 으로 올려도 함께 못 서는 쌍(D1_IN-D1_STOP)이 그대로임.
+# v08 은 이 쌍이 17.7 cm 로 벌어져 0.155 면 풀리므로 0.20 으로 막음.
+# 홈 앞 쌍(H3-A5 등)이 20.7 cm 라 그 이상 올리면 안 됨. 표에 없는 지도는
+# 쌍이 3~25개 늘어나므로(가상 매장은 충전대 앞도 막힘) SAFE_DIST 그대로
+SAFE_DIST_BY_MAP = {'test_map_v06': 0.20, 'test_map_v06b': 0.20,
+                    'test_map_v07': 0.20, 'test_map_v08': 0.20}
+
+
+# [수정 2026-12-17] 작업 지시 72: 신규. 조리대 대기 줄(지도별). 표에 없는
+# 지도는 예전 동작. dock 조리대, approach 도킹을 시작하는 노드, spots 차례를
+# 기다리는 자리, exits 조리대에서 나오는 노드
+COUNTER_QUEUE_BY_MAP = {
+    'test_map_v08': {'dock': 'D1_STOP', 'approach': 'D1_IN',
+                     'spots': ('N1', 'N2'), 'exits': ('A1', 'B1')},
+}
+# [수정 2026-12-17] 작업 지시 72: 신규. 거리는 safe_dist 보다 멀지만 함께
+# 서지 못하게 잠그는 쌍(A1 에서 나오는 로봇과 A2 에 선 로봇). safe_dist 를
+# 올리면 홈 앞까지 잠김
+LOCK_PAIRS_BY_MAP = {'test_map_v08': (('A1', 'A2'), ('B1', 'B2'))}
+
+
+# [수정 2026-12-17] 작업 지시 70: 신규
+def safe_dist(map_id: str) -> float:
+    """그 지도에서 두 AMR 중심 사이의 최소 거리(m)를 준다.
+
+    Args:
+        map_id: 지도 이름. '' 나 'proto' 는 가상 매장.
+
+    Returns:
+        SAFE_DIST_BY_MAP 의 값, 없으면 SAFE_DIST.
+    """
+    return SAFE_DIST_BY_MAP.get(map_id, SAFE_DIST)
 
 
 def m(x_cm, y_cm):
@@ -276,12 +310,20 @@ def build_roadmap():
     return nodes, e, alias
 
 
+# [수정 2026-12-21] 작업 지시 94(T-153): 홈에서 이 거리(m) 안에서 홈을 등지고
+# 돌면 주차한 로봇과 트레이가 닿을 수 있음(홈 앞 자리는 20.6~25.3 cm, 5 cm
+# 물러나면 2 cm 넘게 떨어짐)
+HOME_SWING = 0.30
+
+
 class Graph:
     """관제와 로봇이 함께 쓰는 로드맵 그래프(노드·통로·이름).
 
     실측 지도는 roadmap.json 에서, 가상 매장(proto)은 build_roadmap() 에서
     만든다. 주요 속성: nodes(노드 -> (x, y) m), adj(이웃과 거리),
-    edges, alias(지점 이름 -> 노드), conflict(SAFE_DIST 안의 노드),
+    edges, alias(지점 이름 -> 노드), safe_dist(로봇 중심 사이 최소 거리 m),
+    conflict(safe_dist 안의 노드와 LOCK_PAIRS_BY_MAP 의 쌍),
+    queue(조리대 대기 줄, 없는 지도는 None),
     table_nodes, standby_nodes, bay_nodes, home_nodes(충전대).
 
     Args:
@@ -304,6 +346,11 @@ class Graph:
             self.alias = {}
         else:
             self.nodes, edge_list, self.alias = build_roadmap()
+        # [수정 2026-12-21] 작업 지시 93: 입구에서 손님을 볼 방향(rad). None
+        # 이면 입구에서 돌지 않음(가상 매장과 값이 없는 지도)
+        self.greet_yaw = None
+        # [수정 2026-12-21] 작업 지시 94: 막다른 홈(가상 매장은 쓰지 않음)
+        self.dead_homes = ()
         # 양방향 이웃 목록: 노드 -> [(이웃, 거리 m)]
         self.adj = {n: [] for n in self.nodes}
         for a, b in edge_list:
@@ -312,15 +359,29 @@ class Graph:
             self.adj[b].append((a, d))
         self.edges = edge_list
         # robots are bigger than the node spacing in places: nodes closer than this cannot be occupied together
-        self.conflict = {n: {k for k in self.nodes if k != n and math.dist(self.nodes[n], self.nodes[k]) < SAFE_DIST}
+        # [수정 2026-12-17] 작업 지시 70: SAFE_DIST -> 지도별 safe_dist
+        self.safe_dist = safe_dist(self.map_id)
+        self.conflict = {n: {k for k in self.nodes if k != n and math.dist(
+            self.nodes[n], self.nodes[k]) < self.safe_dist}
                          for n in self.nodes}
+        # [수정 2026-12-17] 작업 지시 72: 쌍 잠금과 조리대 대기 줄
+        for a, b in LOCK_PAIRS_BY_MAP.get(self.map_id, ()):
+            self.conflict[a].add(b)
+            self.conflict[b].add(a)
+        self.queue = COUNTER_QUEUE_BY_MAP.get(self.map_id)
         self._sp = {}  # sp_from() 의 결과 캐시: 출발 노드 -> 거리표
         if self.map_id:
             # [수정 2026-11-20] 실측 지도의 매장 지점(roadmap.json 의
             # stations)을 읽음. 없는 지도는 예전처럼 빈 값
             self.table_nodes = {}
             stations = data.get('stations') or {}
+            self.dead_homes = tuple(h for h in data.get('homes', ())
+                                    if len(self.adj.get(h, ())) == 1)
             self.alias = dict(stations.get('places') or {})
+            # [수정 2026-12-21] 작업 지시 93
+            if stations.get('greet_yaw_deg') is not None \
+                    and 'ENTRANCE' in self.alias:
+                self.greet_yaw = math.radians(stations['greet_yaw_deg'])
             for tid, stops in (stations.get('tables') or {}).items():
                 for kind in ('guide', 'serve'):
                     self.table_nodes[f'T{tid}:{kind}'] = list(stops)
@@ -344,6 +405,65 @@ class Graph:
         self.bay_nodes = {self.alias[k] for k in BAY_NODES}
         self.standby_nodes = [self.alias[k] for k in STANDBY_NODES]
         self.home_nodes = {self.alias[k] for k in CHARGERS}
+
+    # [수정 2026-12-21] 작업 지시 94(T-153): 신규. 관제와 로봇이 같은 기준을 씀
+    def home_behind(self, x: float, y: float, tx: float, ty: float) -> str:
+        """(tx, ty)로 전진하려고 돌면 등을 돌리게 되는 옆 홈.
+
+        Args:
+            x: 로봇 위치 x(m).
+            y: 로봇 위치 y(m).
+            tx: 갈 곳 x(m).
+            ty: 갈 곳 y(m).
+
+        Returns:
+            HOME_SWING 안에 있고 갈 곳의 반대쪽인 홈 노드. 없으면 ''.
+        """
+        ahead = math.atan2(ty - y, tx - x)
+        for home, side in self._homes_near(x, y):
+            if math.cos(ahead - side) < -0.7:
+                return home
+        return ''
+
+    # [수정 2026-12-21] 작업 지시 94(T-153): 신규
+    def turn_via(self, x: float, y: float, yaw: float, tx: float,
+                 ty: float) -> float | None:
+        """(tx, ty) 쪽으로 도는 길이 옆 홈을 등지게 지나면 먼저 볼 방향.
+
+        Args:
+            x: 로봇 위치 x(m).
+            y: 로봇 위치 y(m).
+            yaw: 로봇 방향(rad).
+            tx: 갈 곳 x(m).
+            ty: 갈 곳 y(m).
+
+        Returns:
+            먼저 볼 방향(rad, 홈 쪽). 바로 돌아도 되면 None.
+        """
+        ahead = math.atan2(ty - y, tx - x)
+        for _, side in self._homes_near(x, y):
+            now = math.remainder(yaw - side, math.tau)
+            then = math.remainder(ahead - side, math.tau)
+            # 거의 반 바퀴면 어느 쪽으로 돌지 모르므로 함께 막음
+            # 홈 쪽으로 가는 회전은 먼저 볼 방향이 곧 갈 방향임
+            if abs(then) > 0.2 and math.cos(then) >= -0.7 \
+                    and abs(now - then) > 2.6:
+                return side
+        return None
+
+    def _homes_near(self, x: float, y: float) -> list:
+        """HOME_SWING 안의 가장 가까운 홈과 그 방향 [(노드, rad)].
+
+        그 홈 안에 서 있으면 빈 목록(홈에서는 후진으로 나감).
+        """
+        if not self.dead_homes:
+            return []
+        gap, home = min((math.dist((x, y), self.nodes[h]), h)
+                        for h in self.dead_homes)
+        if not 0.05 < gap <= HOME_SWING:
+            return []
+        to = self.nodes[home]
+        return [(home, math.atan2(to[1] - y, to[0] - x))]
 
     def home_of(self, rid):
         """Home node of an AMR (its charger, or a waiting spot for AMRs beyond the number of chargers).
