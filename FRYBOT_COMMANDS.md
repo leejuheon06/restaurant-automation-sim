@@ -75,7 +75,7 @@ ros2 service call /fms/submit_task frybot_interfaces/srv/SubmitTask "{task_type:
 grep -E "TASK_|ARM_" runs/<run_id>/events.csv
 ```
 
-- `test_map_v06`: 조리대 도크 `D1_STOP`, 충전소 `H1`~`H3`(홈·대기), 테이블 1 정지 노드 `B2`. 도크는 모두 후진 도킹(`"dock_backwards": true`). 실기기 확인 전 초안입니다.
+- `test_map_v06`: 조리대 도크 `D1_STOP`, 충전소 `H1`~`H3`(홈·대기), 테이블 1 정지 노드 `B2`. 실기기는 조리대에 마커 도킹으로 전진해 들어가 180도 돕니다. 도킹 프로그램이 꺼져 있거나 거의 움직이지 않고 실패하면 후진 도킹(`"dock_backwards": true`)으로 이어가고, 많이 움직였거나 벽 가까이에서 끊겨 이어 갈 수 없으면 경로를 실패로 끝냅니다. 충전소는 마커 전진 주차만 씁니다(2026-12-17, T-133). 경량 시뮬은 도킹 프로그램 대역이 도크 자세로 옮깁니다. 실기기 확인 전 초안입니다.
 - `test_map_v06b`(2026-11-28): `test_map_v06`을 1 cm 칸으로 쪼갠 지도입니다. 노드·좌표·도크·`stations`는 v06과 같고, 위 명령의 `map_id`만 바꿔 씁니다.
 - `serving_robots`를 주면 SERVE·COLLECT를 그 로봇에만 맡깁니다(비우면 모든 로봇).
 - 서빙 팔 전달까지 보려면 `serving_arm:=real`을 붙이고 `/pinky1/serving_arm/arm_job` 액션 서버(실물 `serving_arm_driver` 또는 가짜 서버)를 띄웁니다. 서버가 없으면 주행 전 팔 접기가 `ARM_OFFLINE`으로 실패해 출발하지 않고 임무가 `SUSPENDED`가 됩니다.
@@ -103,21 +103,22 @@ ros2 launch frybot_arm cooking.launch.py
 | `planner` | `ccbs` | `sipp`, `ccbs`, `cbs`, `od_id`, `mstar` (뒤의 둘은 비교용) |
 | `rviz` | `true` | RViz 표시 |
 | `serving_arm` | 없음 | `real`이면 서빙 팔 작업을 `/<로봇>/serving_arm/arm_job`으로 넘김 |
-| `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표) |
+| `serving_robots` | 없음 | SERVE·COLLECT를 맡길 로봇(쉼표). 비우면 모든 로봇(실기기도 2026-12-21부터) |
+| `serving_arm_always_online` | `true` | 서빙 팔이 끊겨도 관제가 온라인으로 봄. `false`면 "연결 안 됨"을 보이고 그 로봇에 서빙·회수를 주지 않음. `serving_robots`의 기본값은 바뀌지 않으므로 비어 있으면 여전히 모든 로봇이 후보. 실물 팔 로봇의 구동부가 꺼져 있으면 서빙이 배정된 뒤 팔 작업이 `ARM_OFFLINE`으로 보류되고, 음식 받는 곳을 막아 다른 로봇의 서빙도 멈출 수 있음(시뮬에서 확인). 구동부를 먼저 켜거나 `serving_robots`에 서빙을 맡길 로봇만 적음. |
 | `cook_time_scale` | `20` | 조리 시간 축소 |
-| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(2026-12-16, 실기기 확인 필요). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
+| `voice` | `true` | 단계별 음성 안내를 이 PC 스피커로 냄. 실기기는 로봇의 LCD·LED(`expression:=true`)도 켬. LCD 는 안내 시작(v08 은 필요한 경우 입구에서 손님 쪽으로 돈 뒤. 2026-12-21 추가, PC·시뮬만 확인, 실기기 확인 필요)·서빙 완료 때 happy 1회, 안내 중 "저를 따라와주세요!", 자리 도착 때 "좋은 시간 보내세요!" 2초, 평소 꺼짐(실기기 확인 2026-12-16). 끄기: `voice:=false`(안내 때 로봇이 서 있는 시간은 따로 `guide_start_hold:=0 guide_arrive_hold:=0`) |
 | `imu` | `true` | 실기기 전용. 로봇이 IMU 값(`/<로봇>/imu_raw`)을 냄. 기록용(실기기 확인 필요). 끄기: `imu:=false` |
 
 전체 인자는 `frybot/README.md`의 "런치 인자" 표에 있습니다.
 
 ## 3. 실기기 (Pinky)
 
-실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소 밖의 `~/.config/frybot/robots.yaml`에 등록합니다. 비밀번호가 들어가므로 저장소에 올리지 않습니다.
+실기기는 도메인 73을 씁니다. 로봇·서빙 팔 주소와 계정은 저장소의 `frybot/frybot_bringup/config/registry/` 등록부(`robots.yaml`, 공유기별 `robots_509.yaml`·`robots_ax6000.yaml`)에 있습니다. 기본 `robots.yaml`은 2026-12-21부터 `ax6000m_003_5G` 주소이며, `AIE_509_5G`에서는 `robots_509.yaml`을 지정합니다. 2026-12-18 사용자 결정으로 비밀번호를 포함해 저장소에 둡니다(예전 위치 `~/.config/frybot/`는 저장소 파일이 없을 때만 읽음).
 
 ```bash
-mkdir -p ~/.config/frybot
-cp ~/frybot_ws/src/roscamp-repo-1/frybot/frybot_bringup/config/robots.example.yaml ~/.config/frybot/robots.yaml
-chmod 600 ~/.config/frybot/robots.yaml      # 그다음 주소·계정을 채움
+# 새 등록부가 필요할 때만: 예시를 복사해 주소·계정을 채운 뒤 빌드
+cd ~/frybot_ws/src/roscamp-repo-1/frybot/frybot_bringup/config
+cp robots.example.yaml registry/robots_<공유기>.yaml
 ```
 
 ### 배포와 점검
@@ -173,6 +174,7 @@ robots:
 
 - 바퀴 치수(2026-11-26 줄자 1 m 직진 3회 평균): pinky1 0.02743·0.0966, pinky2 0.02735·0.0977, pinky3 0.02737·0.0983. 키가 없으면 명목값 0.027·0.0961입니다. 적용 여부는 기동 로그 `[pinkyN] wheel_radius ... (robot value)`로 확인합니다.
 - `cmd_vel_timeout`: `pinky_driver`가 `cmd_vel`이 이 시간 넘게 끊기면 모터를 세웁니다. 기본 0.3 s(2026-11-25부터, 이전 0.5 s). 한 번만 바꿀 때는 `robot_remote pinky1 --map-id test_map_v05 --arg cmd_vel_timeout:=0.5`.
+- `drive_ok_timeout`: 우리 `pinky_driver`가 마지막 true 뒤 이 시간 동안 `/<로봇>/drive_ok`를 못 받으면 바퀴를 막습니다. 기본 0.8 s, 0이면 끔. false 는 받는 즉시 막습니다. 관제 끊김(1 s)과 주행 반복문 멈춤(2 s)은 기준이 따로 있습니다([COMMANDS](docs/COMMANDS.md)의 '바퀴 막음'). `bringup.launch.py`에서는 꺼져 있고, `drivers:=pinky_pro`·`false`에는 없습니다(2026-12-17, T-134).
 
 ### 서빙 팔 (JetCobot, 실기기 통합 동작은 확인 전)
 
@@ -283,7 +285,7 @@ curl -s http://localhost:8080/api/events
 | 지도를 로봇에 반영 | 3장의 배포 명령 |
 
 - 지도 폴더는 `frybot/frybot_control/frybot_control/maps/<map_id>/`입니다(`proto`, `test_map_v001`, `test_map_v002`, `test_map_v03`, `test_map_v04`, `test_map_v05`, `test_map_v06`, `test_map_v06b`, `test_map_v07`).
-- `roadmap.json`의 `"dock_backwards"`: 그 지도의 도크에 뒤로 들어갈지. 키가 없으면 실측 지도는 `true`, `test_map_v04`·`test_map_v05`는 `false`(전진). 바꾼 뒤에는 PC 빌드와 로봇 배포가 필요합니다.
+- `roadmap.json`의 `"dock_backwards"`: 그 지도의 도크에 기존 도킹(Nav2)으로 들어갈 때 뒤로 들어갈지. 조리대 마커 도킹의 벽 쪽 시작 방향 계산에도 씁니다. 충전소 마커 주차에는 쓰지 않습니다(방향은 `MARKER_DOCK_CHARGER_YAW_DEG`, 기본 0°). 키가 없으면 실측 지도는 `true`, `test_map_v04`·`test_map_v05`는 `false`(전진). 바꾼 뒤에는 PC 빌드와 로봇 배포가 필요합니다.
 
 ## 8. 하지 말 것
 

@@ -4,9 +4,13 @@
 
 Starts the central side (Web Service, Central Control, Task Manager) AND, over SSH, the robot side
 (`ros2 launch frybot_mobile robot.launch.py`) on every robot registered in
-~/.config/frybot/robots.yaml (address, user and password per robot).
+frybot_bringup/config/registry/robots.yaml (address, user and password
+per robot).
 Ctrl-C stops both sides.
-[수정 2026-11-18] T-30: 등록부는 저장소 밖(~/.config/frybot/robots.yaml)에 둠.
+[수정 2026-12-18] 작업 지시 92: 등록부를 저장소의 config/registry/ 로 옮김
+(사용자 결정, 비밀번호 포함). 그 파일이 없으면 예전
+~/.config/frybot/robots.yaml.
+[수정 2026-11-18] T-30: (옛 기록) 등록부는 저장소 밖에 뒀음.
 없으면 관제만 뜨고 그 사실을 로그로 알림. 형식은 config/robots.example.yaml.
   robots:=N        pinky1..pinkyN (default: every registered robot; pinky1
                    when nothing is registered or with remote:=false)
@@ -26,6 +30,10 @@ Ctrl-C stops both sides.
       출발 노드(roadmap.json 의 homes, 대기 위치)로 한 번 스스로 이동함
       ([수정 2026-11-17]).
   prefer_yield:=false   let robots drive round each other as before instead of waiting / stepping aside
+  bringup_stagger:=false  [수정 2026-12-18] 작업 지시 89: 로봇 프로그램을
+                   예전처럼 한꺼번에 띄움. 기본(true)은 한 대씩: 앞 로봇의 상태
+                   보고를 관제가 받거나 bringup_wait_sec(기본 60)초가 지나면
+                   다음 로봇(세 대 동시 기동의 DDS 탐색 폭주를 나눔)
 [수정 2026-11-17] B4: map_id 는 필수이며 실측 지도여야 함(비었거나 proto 이거나 없는 지도면 런치를 멈춤).
 실물 조리 팔은 아래 cooking:=true(작업 지시 20)로 연결함.
   plan_overhead:=2.27  [수정 2026-11-18] W6: 계획의 구간 지연(초), 기본 0.0.
@@ -44,11 +52,17 @@ Ctrl-C stops both sides.
       Displays 창 없이 띄움(화면 녹화용). RViz 메뉴 Panels > Add New
       Panel > Displays 로 다시 열 수 있음
   serving_robots:=pinky1  [수정 2026-11-20] T-47: SERVE·COLLECT 를 맡길
-      로봇(쉼표). 비우면(기본) 등록부 arms 에서 켜진 서빙 팔의 mount,
-      all 이면 모든 로봇. 팔 있는 로봇이 런치에 없으면 SERVE 를 거절
+      로봇(쉼표). 비우거나(기본) all 이면 모든 로봇. 준 로봇이 런치에
+      하나도 없으면 SERVE 를 거절
+      [수정 2026-12-21] 작업 지시 95(T-154): 비웠을 때 등록부 mount 의
+      로봇만 받던 것을 모든 로봇으로. mount 는 실물 팔이 올라간 로봇만 뜻함
       [수정 2026-12-01] 팔 작업을 받는 쪽은 로봇마다 robot.launch.py 가
       고름: 등록부 mount 로봇은 serving_arm:=real(팔 Pi 구동부), 나머지는
       서빙 팔 대역 serving_arm_sim 을 로봇에서 함께 띄움
+  serving_arm_always_online:=false  [수정 2026-12-21] 작업 지시 95(T-154):
+      기본 true. 로봇이 서빙 팔 OFFLINE 을 보고해도 관제가 대기(온라인)로
+      봄. 실제 끊김은 이력에 SERVING_ARM_LINK 로 남음. false 면 예전처럼
+      연결 안 됨·두절을 알리고 그 로봇에 SERVE·COLLECT 를 안 줌
   ceiling_camera:=false  [수정 2026-11-23] T-55: 기본 true. 관제 PC 의 천장
       카메라 노드(ceiling_locator)를 띄움. 로봇 자동 위치 추정이 모호하면
       후보 자리를 물어 봄(답하지 못하면 예전 규칙). 빈 바닥 기준 화면이
@@ -95,6 +109,16 @@ Ctrl-C stops both sides.
   guest_follow_check:=false  [수정 2026-12-16] 작업 지시 67: 기본 true. false
       면 추적 값이 어떻게 오든(안 보임·오래됨·멂) 안내가 멈추지 않음. 비상
       정지·장애물·통행 허가는 그대로(시험용)
+  person_stop:=true  [수정 2026-12-17] 작업 지시 76(T-137): 기본 false.
+      true 면 안내가 아닌 임무(서빙·회수·홈 복귀·이동)로 전진할 때 앞
+      카메라에 사람이 보이고 앞 라이다에 무엇이 가까우면 감속(앞끝 30 cm
+      안)·정지(10 cm 안). 로봇 카메라 영상 송신과 AI 서버(guest_tracker)가
+      있어야 동작하고, 없으면 쉼. 10초 넘게 서면 관리자 알람, 30초면
+      NAV2_FAILED 로 경로를 돌려받아 다시 보냄. 실기기 확인 필요
+  collision:=off|log|stop  [수정 2026-12-17] 작업 지시 82(T-140): 기본 log.
+      로봇의 IMU·라이다로 외부 충돌을 판정함. log 는 로봇 로그에만 남김,
+      stop 은 로봇이 바로 서고 사고(또는 충돌 확인 필요)로 등록됨. 기준값은
+      추정이라 log 로 값을 모으기 전에는 stop 을 쓰지 않음. 실기기 확인 필요
   cooking:=true  [수정 2026-12-01] 작업 지시 20: 기본 false(예전과 같음).
       true 면 관제의 조리(COOK) 접수를 켜고(task_manager cooking, 볶음밥은
       양팔 조리 셀 공정), 관제 PC 에 Master Controller 를 띄움([수정
@@ -127,7 +151,7 @@ from launch_ros.actions import Node
 from frybot_bringup.remote import (cooking_arm_hosts, fleet_rviz_config,
                                    pick_robots, registered,
                                    registry_notice, remote_bringup,
-                                   serving_robots, start_poses, static_peers)
+                                   start_poses, static_peers)
 from frybot_control.layout import Graph
 from frybot_control.map_catalog import PROTO_MAP_ID, map_ids
 
@@ -165,12 +189,11 @@ def setup(context):
             f'discovery:={discovery} 는 peers | subnet 중 하나여야 합니다.')
     for rid in robots:                         # every robot needs a start vertex on the map (raises if not)
         Graph(map_id).home_of(rid)
-    # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇. 인자가 비면
-    # 등록부 arms 의 mount(remote:=false 여도 등록부가 있으면 읽음),
-    # 'all' 이면 제한 없음
+    # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇
+    # [수정 2026-12-21] 작업 지시 95(T-154): 비면 등록부 mount 의 로봇만
+    # 받던 것을 모든 로봇으로('all' 과 같음)
     serving = g('serving_robots')
-    serving = ('' if serving == 'all' else serving) if serving else \
-        ','.join(serving_robots(g('robots_file')))
+    serving = '' if serving == 'all' else serving
     # [수정 2026-12-01] 작업 지시 20: 조리 팔 연결(관제 COOK + Master)
     # [수정 2026-12-01] 작업 지시 21: store:=true 면 cooking 도 켬
     store = g('store') == 'true'
@@ -184,6 +207,8 @@ def setup(context):
                           'ai_http_port': int(g('ai_http_port')),
                           # [수정 2026-12-15] 작업 지시 59: 단계별 안내
                           'voice': g('voice') == 'true',
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'person_stop': g('person_stop') == 'true',
                           # [수정 2026-12-01] 작업 지시 21: 매장 접수·주문
                           'store_ops': store,
                           # [수정 2026-12-05] 작업 지시 28 10.3: 자리 점유
@@ -202,8 +227,25 @@ def setup(context):
                           # [수정 2026-12-16] 작업 지시 66: 화면 동안 섬(초)
                           'guide_start_hold': float(g('guide_start_hold')),
                           'guide_arrive_hold': float(g('guide_arrive_hold')),
+                          # [수정 2026-12-21] 작업 지시 93: 입구 회전
+                          'greet_wait_sec': float(g('greet_wait_sec')),
+                          'greet_turn_tol_deg': float(
+                              g('greet_turn_tol_deg')),
+                          # [수정 2026-12-17] 작업 지시 72: 먼저 보내기
+                          'serve_lead_sec': float(g('serve_lead_sec')),
+                          # [수정 2026-12-17] 작업 지시 76: 사람 감속·정지
+                          'front_alarm_sec': (
+                              10.0 if g('person_stop') == 'true' else 0.0),
+                          # [수정 2026-12-17] 작업 지시 78(T-139): 재출발 음성을
+                          # 기다리는 최대 시간(초), 사고 잠금 파일
+                          'restart_voice_sec': (
+                              2.0 if g('voice') == 'true' else 0.0),
+                          'incident_file': g('incident_file'),
                           # [수정 2026-11-20] T-47: 서빙 팔을 올린 로봇
                           'serving_robots': serving,
+                          # [수정 2026-12-21] 작업 지시 95(T-154)
+                          'serving_arm_always_online':
+                              g('serving_arm_always_online') == 'true',
                           # [수정 2026-12-01] 작업 지시 20: COOK 접수와
                           # 볶음밥 양팔 셀 공정(cooking:=true 일 때만)
                           # [수정 2026-12-11] 작업 지시 47 C-10(T-109):
@@ -265,7 +307,10 @@ def setup(context):
                  name='master_controller', output='screen',
                  # [수정 2026-12-11] 작업 지시 47 C-10(T-109): Master 의
                  # cook_cell 파라미터 삭제(늘 셀 준비)
-                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b']}]),
+                 # [수정 2026-12-17] 작업 지시 71(T-134): 관제 신호 없이는
+                 # 작업을 시작하지 않음
+                 parameters=[{'arm_ids': ['cook_arm_a', 'cook_arm_b'],
+                              'fms_required': True}]),
             LogInfo(msg='cooking: Master Controller 를 띄움. '
                         '조리 팔 구동부는 팔 Pi 에서 기동하세요. 탐색할 '
                         f'조리 팔: {cook_hosts or "(등록부에 없음)"}')]
@@ -294,6 +339,13 @@ def setup(context):
         # [수정 2026-12-16] 작업 지시 67: 동행 확인을 통째로 끔(끌 때만 넘김)
         if g('guest_follow_check') == 'false':
             extra.append('guest_follow_check:=false')
+        # [수정 2026-12-17] 작업 지시 76(T-137): 사람 감속·정지(켤 때만
+        # 넘김. 이 인자를 모르는 옛 로봇 코드와 섞여도 기본 실행은 그대로)
+        if g('person_stop') == 'true':
+            extra.append('person_stop:=true')
+        # [수정 2026-12-17] 작업 지시 82(T-140): 기본(log)이면 넘기지 않음
+        if g('collision') != 'log':
+            extra.append(f'collision:={g("collision")}')
         # [수정 2026-12-15] 작업 지시 59: 로봇의 표정·LED. 패키지가 없는
         # 로봇은 건너뛰므로(robot.launch.py) 기동에 영향 없음
         if g('voice') == 'true':
@@ -301,9 +353,14 @@ def setup(context):
         # [수정 2026-12-15] 작업 지시 60: 로봇 런치의 기본이 켬이라 끌 때만 넘김
         if g('imu') != 'true':
             extra.append('imu:=false')
+        # [수정 2026-12-18] 작업 지시 89: bringup_stagger:=true 면 한 대씩
+        # (앞 로봇의 상태 보고 또는 bringup_wait_sec 초 뒤 다음 로봇)
+        stagger_sec = (float(g('bringup_wait_sec'))
+                       if g('bringup_stagger') == 'true' else 0.0)
         nodes += remote_bringup(robots, map_id, robots_file=g('robots_file'),
                                 poses=poses,
-                                discovery=discovery, extra_args=extra)
+                                discovery=discovery, extra_args=extra,
+                                stagger_sec=stagger_sec)
     # [수정 2026-11-18] T-38: 관제 PC 노드가 로봇을 직접 찾도록 로봇
     # 주소를 탐색 상대로 지정(터미널에 있던 값은 앞에 유지). 노드보다
     # 먼저 적용되도록 FRYBOT_MAP_ID 바로 뒤에 넣음
@@ -344,6 +401,10 @@ def setup(context):
 
             nodes += [waiter, RegisterEventHandler(OnProcessExit(
                 target_action=waiter, on_exit=start_views))]
+    from frybot_control.control_guard import lease, preflight
+    domain = int(context.environment.get('ROS_DOMAIN_ID', '0'))
+    context.frybot_real_lease = lease(domain, 'real_launch')
+    preflight(domain)
     return nodes
 
 
@@ -381,10 +442,27 @@ def generate_launch_description():
             ('plan_overhead', '0.0'),
             # [수정 2026-12-16] 작업 지시 66: 안내 시작의 happy, 자리 도착
             # 문구를 보이는 동안 서 있는 시간(초). 0 이면 바로 움직임
-            ('guide_start_hold', '3.5'), ('guide_arrive_hold', '2.0'),
+            # [수정 2026-12-21] 작업 지시 93: 시작 3.5 -> 4.5(happy 3.4초 +
+            # 문구 1초 + 전달 지연). 입구 옆 자리를 기다리는 상한(초)과,
+            # 손님 쪽에서 이만큼(도) 넘게 벗어났으면 도는 기준
+            ('guide_start_hold', '4.5'), ('guide_arrive_hold', '2.0'),
+            ('greet_wait_sec', '10.0'), ('greet_turn_tol_deg', '25.0'),
+            # [수정 2026-12-17] 작업 지시 72: 음식이 완성되기 몇 초 전에 서빙
+            # 로봇을 조리대 옆으로 보낼지. 0 = 완성된 뒤(기본). 켜면 SERVE 의
+            # 생성·배정 시각이 완성 시각보다 앞서게 됨(팀 DB 협의 필요)
+            ('serve_lead_sec', '0.0'),
+            # [수정 2026-12-17] 작업 지시 78(T-139): 사고 잠금을 저장할 파일.
+            # 관제를 다시 켜도 "사고 종료" 전에는 풀리지 않음
+            ('incident_file', '~/frybot_ws/runs/incidents.json'),
+            # [수정 2026-12-17] 작업 지시 76(T-137): true 면 안내가 아닌
+            # 임무의 전진 중 사람이 보이고 앞이 가까울 때 감속·정지(기본 꺼짐)
+            ('person_stop', 'false'),
+            # [수정 2026-12-17] 작업 지시 82(T-140): 외부 충돌 감지
+            ('collision', 'log'),
             # [수정 2026-11-20] T-47: SERVE·COLLECT 를 받을 로봇(쉼표).
-            # 비우면 등록부 arms 의 mount, all 이면 모든 로봇
-            ('serving_robots', ''),
+            # [수정 2026-12-21] 작업 지시 95(T-154): 비우면 모든 로봇(예전
+            # 등록부 mount). 서빙 팔 OFFLINE 보고를 온라인으로 봄(기본 켬)
+            ('serving_robots', ''), ('serving_arm_always_online', 'true'),
             # [수정 2026-11-23] T-55: 천장 카메라 후보 판정 노드와 장치
             # [수정 2026-12-01] 작업 지시 24 F5: 천장 카메라 by-id 경로(예전
             # /dev/video0 은 이 PC 의 내장 웹캠)
@@ -411,6 +489,9 @@ def generate_launch_description():
             # [수정 2026-12-15] 작업 지시 55: 송신기 입력(lab·oneview),
             # OneView 융합 판정 주소
             ('occupancy_source', 'lab'),
-            ('occupancy_oneview_url', 'http://127.0.0.1:5185')]
+            ('occupancy_oneview_url', 'http://127.0.0.1:5185'),
+            # [수정 2026-12-18] 작업 지시 89: 로봇 프로그램 차례 기동(기본
+            # 켬)과 한 대를 기다리는 상한(초). false 면 예전처럼 동시에
+            ('bringup_stagger', 'true'), ('bringup_wait_sec', '60')]
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in args] +
                              [OpaqueFunction(function=setup)])
